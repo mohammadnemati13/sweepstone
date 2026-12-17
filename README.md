@@ -31,6 +31,25 @@ Ties are broken by keeping the valuable cards: the player plays the card
 that is worth the least itself (primes first, powers of two last), so that
 its best cards stay in hand for a later capture.
 
+### Fast rules
+
+`owl/rules.py` reimplements the rules on frozen sets: the capture of a card
+(the subset with the fewest cards, then the one with the smallest card), the
+table after a move, and the value of each card. Captures are cached with
+`functools.lru_cache`, since the look-ahead asks for the same table and card
+over and over. `tools/check_rules.py` checks 20,000 random captures against
+`sweepstone.determine_capture`: all identical, about 1.4 times faster on a
+first query and 5 times faster from the cache. A whole 100-card game of
+Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
+
+## Files
+
+| File | Content |
+| --- | --- |
+| `player.py` | The player, class `Player`. |
+| `owl/rules.py` | The rules, reimplemented and cached. |
+| `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
+
 ## Results
 
 | Opponent | Midnight Owl | Opponent |
