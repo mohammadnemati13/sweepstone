@@ -49,6 +49,21 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | `player.py` | The player, class `Player`. |
 | `owl/rules.py` | The rules, reimplemented and cached. |
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
+| `tests/` | Unit tests, with pytest. |
+
+## Tests
+
+From `project-work`:
+
+```sh
+uv run pytest submissions/mohammadnemati13/tests
+```
+
+`tests/test_owl_rules.py` checks the card values (the table of
+`docs/rules.md`, and larger cards), the example of the rules, the choice of
+the subset with the fewest cards and then with the smallest card, the cases
+without a capture, the table after a move, the points captured, and 5,000
+random captures against `sweepstone.determine_capture`.
 
 ## Results
 
