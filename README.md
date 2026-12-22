@@ -48,7 +48,9 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | --- | --- |
 | `player.py` | The player, class `Player`. |
 | `owl/rules.py` | The rules, reimplemented and cached. |
+| `owl/tracker.py` | What the player knows of the hidden cards, rebuilt from the history. |
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
+| `tools/check_tracker.py` | Checks `owl/tracker.py` against the hidden state of random games. |
 | `tests/` | Unit tests, with pytest. |
 
 ## Tests
@@ -71,3 +73,23 @@ random captures against `sweepstone.determine_capture`.
 | --- | ---: | ---: |
 | Greedor the Collector (qualification, 5 deals) | 672 | 502 |
 | Chaos Monkey (same deals) | 1,176 | 124 |
+
+## Card tracking
+
+`owl/tracker.py` rebuilds what the player can know of the hidden cards. The
+`Status` gives only our side of the game, but `history` holds every card
+played, in order: replaying it from an empty table, with the same rules,
+gives every capture of both players. From the parity of `len(history)` the
+player knows who moved first, and so which cards the opponent played, how
+many it still holds, and its captures and score. The unseen cards, neither
+ours nor played, are the opponent's hand plus the discarded cards; when no
+card was discarded, the opponent's hand is known exactly.
+
+`tools/check_tracker.py` plays 500 random games and, before each of their
+20,840 moves, compares what the tracker deduces with the hidden truth: all
+identical. `tests/test_tracker.py` checks small games by hand.
+
+An experiment: with the opponent's hand known exactly (no discards), a
+higher risk weight (0.75 or 1.0 instead of 0.5) seemed natural, but over
+300 simulated deals against Greedor it did slightly worse (1.600 and 1.594
+times Greedor's points, against 1.611), so the weight stays 0.5.

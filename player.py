@@ -6,11 +6,12 @@ the table that the card leaves behind. It plays the card with the best
 balance between the two, keeping its most valuable cards on a tie.
 
 The rules are in `owl/rules.py`, reimplemented on frozen sets and cached.
+What the player knows of the hidden cards is in `owl/tracker.py`.
 """
 
 import sweepstone
 
-from owl import rules
+from owl import rules, tracker
 
 # How much the opponent's best reply counts against our own capture
 RISK_WEIGHT = 0.5
@@ -27,24 +28,20 @@ class Player(sweepstone.Player):
     def game_start(self, status: sweepstone.Status) -> None:
         pass
 
-    def unseen_cards(self, status: sweepstone.Status) -> set[int]:
-        """Returns the cards the opponent may hold: not ours, not played."""
-        return set(status.deck) - status.hand - set(status.history)
-
-    def risk(self, deck: dict[int, int], table: rules.Table, unseen: set[int]) -> int:
+    def risk(self, deck: dict[int, int], table: rules.Table, cards: frozenset[int]) -> int:
         """Returns the best capture the opponent could make on `table`."""
-        return max((rules.gain(deck, table, card) for card in unseen), default=0)
+        return max((rules.gain(deck, table, card) for card in cards), default=0)
 
     def play(self, status: sweepstone.Status) -> int:
         """Plays the card with the best balance of gain and risk."""
 
         deck = status.deck
         table = frozenset(status.table)
-        unseen = self.unseen_cards(status)
+        knowledge = tracker.analyze(status)
 
         def key(card: int) -> tuple[float, int, int]:
             gain = rules.gain(deck, table, card)
-            danger = self.risk(deck, rules.table_after(table, card), unseen)
+            danger = self.risk(deck, rules.table_after(table, card), knowledge.unseen)
             # 1) our capture minus the opponent's best reply
             # 2) on a tie, the card worth the least: valuable cards stay
             # 3) on a further tie, the smallest card
