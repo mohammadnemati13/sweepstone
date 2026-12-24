@@ -3,7 +3,7 @@
 The player looks one move ahead. For every card in its hand it computes the
 points the card captures now, and the points the opponent could capture on
 the table that the card leaves behind. It plays the card with the best
-balance between the two, keeping its most valuable cards on a tie.
+balance between the two, and the smallest card on a tie.
 
 The rules are in `owl/rules.py`, reimplemented on frozen sets and cached.
 What the player knows of the hidden cards is in `owl/tracker.py`.
@@ -14,7 +14,7 @@ import sweepstone
 from owl import rules, tracker
 
 # How much the opponent's best reply counts against our own capture
-RISK_WEIGHT = 0.5
+RISK_WEIGHT = 1.0
 
 
 class Player(sweepstone.Player):
@@ -43,8 +43,8 @@ class Player(sweepstone.Player):
             gain = rules.gain(deck, table, card)
             danger = self.risk(deck, rules.table_after(table, card), knowledge.unseen)
             # 1) our capture minus the opponent's best reply
-            # 2) on a tie, the card worth the least: valuable cards stay
-            # 3) on a further tie, the smallest card
-            return (gain - RISK_WEIGHT * danger, -deck[card], -card)
+            # 2) on a tie, the smallest card: a small card on the table
+            #    makes few sums, and the large ones stay in hand to capture
+            return (gain - RISK_WEIGHT * danger, -card)
 
         return max(status.hand, key=key)

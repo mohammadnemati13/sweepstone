@@ -14,6 +14,10 @@ Run from `project-work`, for example:
     uv run python submissions/mohammadnemati13/tools/arena.py --deals 500 --jobs 4
     uv run python submissions/mohammadnemati13/tools/arena.py \\
         submissions/mohammadnemati13/player.py submissions/anarchic-ape/player.py
+    uv run python submissions/mohammadnemati13/tools/arena.py --by-size --csv games.csv
+
+With `--by-size`, the results are also split by the size of the deal; with
+`--csv`, every game is written to a CSV file, one row each.
 
 Two players that import modules with the same name (two versions of Midnight
 Owl, both importing `owl`) can't be compared in the same process: copy the
@@ -22,6 +26,7 @@ reference player.
 """
 
 import argparse
+import csv
 import importlib.util
 import random
 import sys
@@ -68,11 +73,13 @@ def load_player(path: str) -> type[sweepstone.Player]:
 
 @dataclass
 class Deal:
+    number: int
     num_cards: int
+    discarded: int
     hands: tuple[frozenset[int], frozenset[int]]
 
 
-def random_deal(rng: random.Random) -> Deal:
+def random_deal(rng: random.Random, number: int) -> Deal:
     """A random deal of the sizes of the competition."""
     num_cards = rng.randint(10, 100)
     discarded = rng.randint(0, num_cards // 2)
@@ -84,7 +91,25 @@ def random_deal(rng: random.Random) -> Deal:
     each = (num_cards - discarded) // 2
     hands = (frozenset(cards[:each]), frozenset(cards[each : 2 * each]))
     assert len(hands[0]) == len(hands[1]) > 0
-    return Deal(num_cards, hands)
+    return Deal(number, num_cards, discarded, hands)
+
+
+@dataclass
+class Game:
+    """One game, as a row of the CSV file."""
+
+    deal: int
+    num_cards: int
+    discarded: int
+    first: int  # the index of the player that moved first
+    score0: int
+    score1: int
+    forfeit: int | None  # the index of the player that forfeited, if any
+
+
+# The sizes of the deals in the report of --by-size: (label, smallest, largest)
+SIZES = [("10-30 cards", 10, 30), ("31-60 cards", 31, 60), ("61-100 cards", 61, 100)]
+DISCARDS = [("0-15% discarded", 0.0, 0.15), ("15-35% discarded", 0.15, 0.35), ("35-50% discarded", 0.35, 0.51)]
 
 
 @dataclass
@@ -100,12 +125,12 @@ class Stats:
     errors: list[str] = field(default_factory=list)
 
 
-def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: list[Stats]) -> list[int]:
+def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: list[Stats]) -> tuple[list[int], int | None]:
     """Plays one game; `first` is the index of the player that moves first.
 
-    Returns the scores, in the order of `players`. A player that raises an
-    exception or plays an illegal card forfeits: the game stops, and the
-    player is counted in `stats`.
+    Returns the scores, in the order of `players`, and the index of the
+    player that forfeited, if any. A player that raises an exception or plays
+    an illegal card forfeits: the game stops, and nobody scores.
     """
     deck = {c: card_value(c) for c in range(1, deal.num_cards + 1)}
     order = [first, 1 - first]
@@ -127,7 +152,7 @@ def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: l
         except Exception as error:  # noqa: BLE001 - any exception forfeits
             stats[p].forfeits += 1
             stats[p].errors.append(f"{type(error).__name__}: {error}")
-            return [0, 0]
+            return [0, 0], p
         elapsed = time.perf_counter() - start
         stats[p].moves += 1
         stats[p].move_time += elapsed
@@ -135,7 +160,7 @@ def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: l
         if card not in hands[p]:
             stats[p].forfeits += 1
             stats[p].errors.append(f"illegal card {card!r}")
-            return [0, 0]
+            return [0, 0], p
         hands[p].remove(card)
         history.append(card)
         taken = sweepstone.determine_capture(table, card)
@@ -144,24 +169,26 @@ def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: l
             captured[p] |= taken
         else:
             table.add(card)
-    return [sum(deck[c] for c in captured[p]) for p in (0, 1)]
+    return [sum(deck[c] for c in captured[p]) for p in (0, 1)], None
 
 
-def play_deals(paths: list[str], seed: int, first_deal: int, count: int) -> list[Stats]:
+def play_deals(paths: list[str], seed: int, first_deal: int, count: int) -> tuple[list[Stats], list[Game]]:
     """Plays deals `first_deal` to `first_deal + count - 1`, both orders each."""
     classes = [load_player(path) for path in paths]
     stats = [Stats(), Stats()]
+    games = []
     for number in range(first_deal, first_deal + count):
-        deal = random_deal(random.Random(f"{seed}-{number}"))
+        deal = random_deal(random.Random(f"{seed}-{number}"), number)
         # A new Player object for each deal, as a new match in the competition
         players = [cls() for cls in classes]
         for first in (0, 1):
-            scores = play_game(players, deal, first, stats)
+            scores, forfeit = play_game(players, deal, first, stats)
             stats[0].points += scores[0]
             stats[1].points += scores[1]
             if scores[0] != scores[1]:
                 stats[0 if scores[0] > scores[1] else 1].wins += 1
-    return stats
+            games.append(Game(number, deal.num_cards, deal.discarded, first, scores[0], scores[1], forfeit))
+    return stats, games
 
 
 def merge(parts: list[list[Stats]]) -> list[Stats]:
@@ -178,12 +205,40 @@ def merge(parts: list[list[Stats]]) -> list[Stats]:
     return total
 
 
+def report_by_size(names: list[str], games: list[Game]) -> None:
+    """Prints the points of both players for each size of deal."""
+    print()
+    print(f"{'deals':<20}{'games':>7}{names[0][:20]:>22}{names[1][:20]:>22}{'ratio':>8}")
+    groups = [(label, lambda g, lo=lo, hi=hi: lo <= g.num_cards <= hi) for label, lo, hi in SIZES]
+    groups += [(label, lambda g, lo=lo, hi=hi: lo <= g.discarded / g.num_cards < hi) for label, lo, hi in DISCARDS]
+    for label, belongs in groups:
+        chosen = [g for g in games if belongs(g)]
+        a = sum(g.score0 for g in chosen)
+        b = sum(g.score1 for g in chosen)
+        ratio = f"{a / b:.3f}" if b > 0 else "-"
+        print(f"{label:<20}{len(chosen):>7}{a:>22}{b:>22}{ratio:>8}")
+
+
+def write_csv(path: str, names: list[str], games: list[Game]) -> None:
+    """Writes every game to `path`, one row each."""
+    with open(path, "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["deal", "num_cards", "discarded", "first", "player0", "player1", "score0", "score1", "forfeit"])
+        for g in games:
+            first = names[g.first]
+            forfeit = "" if g.forfeit is None else names[g.forfeit]
+            writer.writerow([g.deal, g.num_cards, g.discarded, first, names[0], names[1], g.score0, g.score1, forfeit])
+    print(f"{len(games)} games written to {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("players", nargs="*", default=DEFAULT_PLAYERS, help="two player.py files")
     parser.add_argument("--deals", type=int, default=100, help="the number of random deals (default: 100)")
     parser.add_argument("--seed", type=int, default=2026, help="the seed of the deals (default: 2026)")
     parser.add_argument("--jobs", type=int, default=1, help="processes in parallel (default: 1)")
+    parser.add_argument("--by-size", action="store_true", help="also split the results by the size of the deal")
+    parser.add_argument("--csv", metavar="FILE", help="write every game to FILE")
     args = parser.parse_args()
     if len(args.players) != 2:
         parser.error("give two players, or none for Midnight Owl against Greedor")
@@ -198,11 +253,11 @@ def main() -> None:
         with ProcessPoolExecutor(args.jobs) as pool:
             futures = [pool.submit(play_deals, args.players, args.seed, i, n) for i, n in ranges]
             parts = [f.result() for f in futures]
-    stats = merge(parts)
+    stats = merge([p[0] for p in parts])
+    games = [g for p in parts for g in p[1]]
     elapsed = time.perf_counter() - start
 
-    games = 2 * args.deals
-    print(f"{args.deals} deals, {games} games, seed {args.seed}, {elapsed:.1f} s")
+    print(f"{args.deals} deals, {len(games)} games, seed {args.seed}, {elapsed:.1f} s")
     print(f"{'player':<28}{'points':>10}{'wins':>7}{'forfeits':>10}{'avg move':>11}{'max move':>11}")
     for name, s in zip(names, stats):
         avg = s.move_time / max(1, s.moves)
@@ -214,6 +269,10 @@ def main() -> None:
             print(f"WARNING: {name} took {s.max_move:.2f} s on a move: too close to the limit of {MOVE_LIMIT} s")
         for error in s.errors[:5]:
             print(f"FORFEIT {name}: {error}")
+    if args.by_size:
+        report_by_size(names, games)
+    if args.csv:
+        write_csv(args.csv, names, games)
 
 
 if __name__ == "__main__":

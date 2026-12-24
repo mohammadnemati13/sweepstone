@@ -24,12 +24,26 @@ and plays the card that maximizes
 
     gain - RISK_WEIGHT * risk
 
-with `RISK_WEIGHT = 0.5`: the opponent may not hold the dangerous card, so
-the worst case counts only half.
+with `RISK_WEIGHT = 1.0`. On a tie, it plays the smallest card: a small card
+left on the table makes few sums for the opponent, and the large cards stay
+in hand, where they can capture more later.
 
-Ties are broken by keeping the valuable cards: the player plays the card
-that is worth the least itself (primes first, powers of two last), so that
-its best cards stay in hand for a later capture.
+The first versions broke ties the other way, keeping the valuable cards
+(powers of two) in hand and playing the cards worth the least (primes)
+first, with `RISK_WEIGHT = 0.5`. The reference opponents of the benchmark
+(see below) showed that this was a mistake: a purely defensive player
+scored 2.16 times Greedor's points where Midnight Owl scored only 1.27.
+On 300 deals against Greedor, the tie-break alone changed everything:
+
+| Tie-break | Points / Greedor's |
+| --- | ---: |
+| the card worth the least (the first versions) | 1.30 |
+| the smallest card | 2.26 |
+| the largest card | 0.20 |
+| the card worth the most | 0.25 |
+
+With the smallest card, the risk weight matters much less: 2.19 with 0.3,
+2.26 with 0.5, 2.33 with 1.0, 2.25 with 2.0.
 
 ### Fast rules
 
@@ -52,15 +66,15 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
 | `tools/check_tracker.py` | Checks `owl/tracker.py` against the hidden state of random games. |
 | `tools/arena.py` | A local arena: two players on many random deals, fast (run from `project-work`). |
+| `tools/benchmark.py` | Midnight Owl against every reference opponent and Greedor, on the same deals. |
+| `tools/opponents/` | The reference opponents: random, greedy, cautious. |
 | `tests/` | Unit tests, with pytest. |
 
 ## Tests
 
 From `project-work`:
 
-```sh
-uv run pytest submissions/mohammadnemati13/tests
-```
+    uv run pytest submissions/mohammadnemati13/tests
 
 `tests/test_owl_rules.py` checks the card values (the table of
 `docs/rules.md`, and larger cards), the example of the rules, the choice of
@@ -72,8 +86,10 @@ random captures against `sweepstone.determine_capture`.
 
 | Opponent | Midnight Owl | Opponent |
 | --- | ---: | ---: |
-| Greedor the Collector (qualification, 5 deals) | 672 | 502 |
-| Chaos Monkey (same deals) | 1,176 | 124 |
+| Greedor the Collector (qualification, 5 deals) | 452 | 310 |
+
+The 5 qualifying deals are too few to compare versions: see the arena and
+the benchmark below.
 
 ## Card tracking
 
@@ -93,7 +109,7 @@ identical. `tests/test_tracker.py` checks small games by hand.
 An experiment: with the opponent's hand known exactly (no discards), a
 higher risk weight (0.75 or 1.0 instead of 0.5) seemed natural, but over
 300 simulated deals against Greedor it did slightly worse (1.600 and 1.594
-times Greedor's points, against 1.611), so the weight stays 0.5.
+times Greedor's points, against 1.611), so the weight stayed 0.5 (until the tie-break changed: see above).
 
 ## Local arena
 
@@ -112,16 +128,48 @@ player; `--jobs` splits the deals among processes. The deals depend only on
 
 From `project-work`:
 
-```sh
-uv run python submissions/mohammadnemati13/tools/arena.py --deals 1000 --jobs 4
-```
+    uv run python submissions/mohammadnemati13/tools/arena.py --deals 1000 --jobs 4
 
 | Players, 1,000 deals (seed 2026) | Points | Wins |
 | --- | ---: | ---: |
 | Midnight Owl | 568,034 | 1,250 |
 | Greedor the Collector | 436,962 | 721 |
 
-Midnight Owl scores 1.30 times Greedor's points. For reference, *Oracle of
-Phantom Hands*, the example player of the course that searches with Monte
-Carlo sampling, scores 1.66 times Greedor's points on the first 40 of these
-deals, with 0.7 s per move: that is the target of the search to come.
+With the first tie-break, Midnight Owl scored 1.30 times Greedor's points
+(568,034 to 436,962). For reference, *Oracle of Phantom Hands*, the example
+player of the course that searches with Monte Carlo sampling, scores 1.66
+times Greedor's points on the first 40 of these deals, with 0.7 s per move.
+
+With `--by-size` the arena splits the results by the number of cards and
+by the share of discarded cards, and with `--csv FILE` it writes every game
+to a CSV file.
+
+## Benchmark
+
+`tools/opponents/` holds three reference opponents, written to measure the
+player: *Reference Random* plays a random card; *Reference Greedy* plays the
+best capture now, like Greedor; *Reference Cautious* only defends, playing
+the card that leaves the opponent the smallest best capture.
+`tools/benchmark.py` plays Midnight Owl against each of them and Greedor, on
+the same deals. From `project-work`:
+
+    uv run python submissions/mohammadnemati13/tools/benchmark.py --jobs 4
+
+200 deals per opponent (seed 2026), 400 games each:
+
+| Opponent | Midnight Owl | Opponent | Ratio | Wins | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference Random | 206,484 | 14,650 | 14.09 | 370 | 26 |
+| Reference Greedy | 117,800 | 50,576 | 2.33 | 313 | 83 |
+| Reference Cautious | 62,470 | 61,552 | 1.01 | 203 | 192 |
+| Greedor the Collector | 117,800 | 50,576 | 2.33 | 313 | 83 |
+
+On 1,000 deals against Greedor, Midnight Owl now scores 2.29 times its
+points (572,492 to 250,392, 1,568 wins and 406 losses). The cautious player
+is the hardest: against a player that never leaves a good capture, the
+one-move look-ahead is barely ahead, and a deeper search is needed.
+
+Against *Oracle of Phantom Hands* directly, on the first 40 deals, Midnight
+Owl still loses: 26,480 points to 35,520 (0.745), 21 wins and 59 losses,
+with 2 ms per move against Oracle's 0.7 s. There is a lot of time left for
+a search.
