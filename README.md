@@ -63,6 +63,7 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | `player.py` | The player, class `Player`. |
 | `owl/rules.py` | The rules, reimplemented and cached. |
 | `owl/tracker.py` | What the player knows of the hidden cards, rebuilt from the history. |
+| `owl/expect.py` | The expected best capture of the opponent, over all its possible hands. |
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
 | `tools/check_tracker.py` | Checks `owl/tracker.py` against the hidden state of random games. |
 | `tools/arena.py` | A local arena: two players on many random deals, fast (run from `project-work`). |
@@ -173,3 +174,55 @@ Against *Oracle of Phantom Hands* directly, on the first 40 deals, Midnight
 Owl still loses: 26,480 points to 35,520 (0.745), 21 wins and 59 losses,
 with 2 ms per move against Oracle's 0.7 s. There is a lot of time left for
 a search.
+
+## Expected reply and next move
+
+The ranking of the competition counts the points of each player, not its
+wins and not the opponent's points: the opponent's points only matter
+through the other players' totals. So the player should above all score.
+Two changes to the one-move look-ahead:
+
+**The expected reply.** The risk was the best capture of any unseen card,
+as if the opponent held all of them. It holds `opponent_hand_size` of them,
+and with no other information every hand is equally likely.
+`owl/expect.py` computes the expected best capture over all those hands,
+exactly: with the captures sorted from the best, `v[0] >= v[1] >= ...`, the
+best of a hand of `k` among `n` cards is `v[i]` with probability
+`C(n - 1 - i, k - 1) / C(n, k)`. `tests/test_expect.py` checks it against
+every hand of small cases.
+
+**Our next move.** For each card, the player also looks at the best capture
+that the cards it keeps could make on the table it leaves, if the opponent
+leaves it alone. A card that captures nothing now can still prepare a large
+capture: this term separates cards that were tied before.
+
+The value of a card is now
+
+    gain - 0.5 * expected reply + 0.2 * max(0, best next capture)
+
+On 300 deals per opponent, the points of Midnight Owl (seed 2026):
+
+| Version | vs Greedy | vs Cautious |
+| --- | ---: | ---: |
+| worst case reply, weight 1.0 (before) | 166,386 | 90,104 |
+| expected reply, weight 0.5 | 171,554 | 96,060 |
+| expected reply 0.5, next move 0.1 | 243,392 | 185,896 |
+| **expected reply 0.5, next move 0.2** | **251,668** | **196,098** |
+| expected reply 0.5, next move 0.4 | 252,770 | 196,722 |
+| expected reply 0.5, next move 1.0 | 212,534 | 154,656 |
+
+The expected reply alone adds about 4% to our points. The next move nearly
+doubles the points against the cautious player. Above 0.2, our points stop
+growing and the opponent's grow fast (at 0.4 the ratio against Greedy falls
+from 2.09 to 1.92), so the weight is 0.2.
+
+Results of this version:
+
+| Test | Midnight Owl | Opponent | Ratio |
+| --- | ---: | ---: | ---: |
+| Greedor, 1,000 deals | 876,646 | 426,192 | 2.06 |
+| Reference Cautious, 200 deals | 138,802 | 91,540 | 1.52 |
+| Oracle of Phantom Hands, 40 deals | 38,098 | 40,392 | 0.94 |
+
+Against Greedor our points grew from 572,492 to 876,646 (+53%), and against
+Oracle from 26,480 to 38,098, with about 5 ms per move.

@@ -1,20 +1,28 @@
 """Midnight Owl: a Sweepstone player.
 
-The player looks one move ahead. For every card in its hand it computes the
-points the card captures now, and the points the opponent could capture on
-the table that the card leaves behind. It plays the card with the best
-balance between the two, and the smallest card on a tie.
+The player looks one move ahead. For every card in its hand it weighs three
+things on the table that the card leaves behind:
 
-The rules are in `owl/rules.py`, reimplemented on frozen sets and cached.
-What the player knows of the hidden cards is in `owl/tracker.py`.
+- the points the card captures now;
+- the points the opponent is expected to capture in reply, over all the
+  hands it may hold (`owl/expect.py`);
+- the points we could capture on our next move, if the opponent leaves the
+  table alone.
+
+On a tie, it plays the smallest card. The rules are in `owl/rules.py`,
+reimplemented on frozen sets and cached; what the player knows of the
+hidden cards is in `owl/tracker.py`.
 """
 
 import sweepstone
 
-from owl import rules, tracker
+from owl import expect, rules, tracker
 
-# How much the opponent's best reply counts against our own capture
-RISK_WEIGHT = 1.0
+# How much the opponent's expected best reply counts against our capture
+RISK_WEIGHT = 0.5
+# How much our best capture on the next move counts: the opponent plays in
+# between, so it is far from certain
+FUTURE_WEIGHT = 0.2
 
 
 class Player(sweepstone.Player):
@@ -28,23 +36,24 @@ class Player(sweepstone.Player):
     def game_start(self, status: sweepstone.Status) -> None:
         pass
 
-    def risk(self, deck: dict[int, int], table: rules.Table, cards: frozenset[int]) -> int:
-        """Returns the best capture the opponent could make on `table`."""
-        return max((rules.gain(deck, table, card) for card in cards), default=0)
-
     def play(self, status: sweepstone.Status) -> int:
-        """Plays the card with the best balance of gain and risk."""
+        """Plays the card with the best balance of gain, risk and future."""
 
         deck = status.deck
         table = frozenset(status.table)
         knowledge = tracker.analyze(status)
+        unseen = list(knowledge.unseen)
 
-        def key(card: int) -> tuple[float, int, int]:
+        def key(card: int) -> tuple[float, int]:
             gain = rules.gain(deck, table, card)
-            danger = self.risk(deck, rules.table_after(table, card), knowledge.unseen)
-            # 1) our capture minus the opponent's best reply
-            # 2) on a tie, the smallest card: a small card on the table
-            #    makes few sums, and the large ones stay in hand to capture
-            return (gain - RISK_WEIGHT * danger, -card)
+            after = rules.table_after(table, card)
+            # The opponent's reply: its best card, on average over its hands
+            replies = [rules.gain(deck, after, c) for c in unseen]
+            risk = expect.expected_best(replies, knowledge.opponent_hand_size)
+            # Our next move: the best capture of the cards we keep
+            future = max((rules.gain(deck, after, c) for c in status.hand if c != card), default=0)
+            value = gain - RISK_WEIGHT * risk + FUTURE_WEIGHT * max(0, future)
+            # On a tie, the smallest card
+            return (value, -card)
 
         return max(status.hand, key=key)
