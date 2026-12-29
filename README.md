@@ -66,6 +66,7 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | `owl/expect.py` | The expected best capture of the opponent, over all its possible hands. |
 | `owl/state.py` | The state of a game with perfect information, immutable and hashable. |
 | `owl/search.py` | A depth-limited max^n search, exhaustive near the end of the game. |
+| `owl/sampling.py` | Random hands of the opponent, and the average value of each card over them. |
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
 | `tools/check_tracker.py` | Checks `owl/tracker.py` against the hidden state of random games. |
 | `tools/arena.py` | A local arena: two players on many random deals, fast (run from `project-work`). |
@@ -267,3 +268,46 @@ instead of 10 gains nothing more and comes too close to the time limit. On
 the usual deals, with discards, nothing changes: 876,784 points against
 Greedor on 1,000 deals, against 876,646 before. To search the whole game,
 the leaves need a better evaluation, and the hidden hand must be sampled.
+
+## Sampling the opponent's hand
+
+`owl/sampling.py` is the determinization of Perfect-Information Monte
+Carlo: it draws random hands for the opponent among the unseen cards, and
+plays each of our cards against each of them, three moves deep: our card,
+the opponent's reply in that hand, and our best capture on the table left
+after the reply. The value of a card is the average, over the draws, of
+
+    gain - risk * reply + future * max(0, next)
+
+Unlike the one-move look-ahead, the reply really changes the table before
+our next capture. The draws depend only on the history, so the same position
+always gives the same draws; a deadline stops the sampling early on large
+deals. `tests/test_sampling.py` checks the replies, the exact case where the
+opponent's hand is known, and that the same seed gives the same estimate.
+
+How the opponent is modelled turns out to matter most. On 100 deals per
+opponent (seed 2026), the points of Midnight Owl:
+
+| Version | vs Greedy | vs Cautious | Longest move |
+| --- | ---: | ---: | ---: |
+| one-move look-ahead (the player) | 92,828 | 69,976 | 0.2 s |
+| sampling, greedy reply, next after the reply, future 0.2 | 87,666 | 61,474 | 0.4 s |
+| sampling, greedy reply, next after the reply, future 0.5 | 90,904 | 62,388 | 0.3 s |
+| sampling, greedy reply, next before the reply | 93,342 | 70,704 | 0.4 s |
+| sampling, defensive reply, future 0.2 | 91,504 | 72,672 | 0.7 s |
+| sampling, defensive reply, future 0.4 | 90,582 | 74,940 | 0.7 s |
+
+A greedy model of the opponent (it always takes its best capture) makes
+the player worse: it learns to fear setups that a real opponent would not
+spoil. With the next capture computed before the reply, the sampling is the
+look-ahead again, with a sampled reply in place of the exact expectation,
+and scores the same. A defensive model (the opponent's capture minus what
+it leaves us, as the look-ahead does) gains 7% against the cautious player
+but loses 2.4% against the greedy one, and on 40 deals against Oracle of
+Phantom Hands it scores 37,378 points against the look-ahead's 38,098.
+
+Over the three opponents the defensive sampling is about 1% ahead, within
+the noise, and each move takes up to 0.7 s instead of 20 ms, which is risky
+on a slower machine. So `USE_SAMPLING` is `False`: the player still plays
+the look-ahead, and the sampling waits for a better evaluation of its
+leaves.

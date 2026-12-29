@@ -1,15 +1,15 @@
 """Midnight Owl: a Sweepstone player.
 
-The player looks one move ahead. For every card in its hand it weighs three
-things on the table that the card leaves behind:
+The player looks one move ahead: for every card in its hand it weighs the
+points the card captures now, the points the opponent is expected to
+capture in reply, over all the hands it may hold (`owl/expect.py`), and the
+points we could capture on our next move, if the opponent leaves the table
+alone. On a tie, it plays the smallest card.
 
-- the points the card captures now;
-- the points the opponent is expected to capture in reply, over all the
-  hands it may hold (`owl/expect.py`);
-- the points we could capture on our next move, if the opponent leaves the
-  table alone.
-
-On a tie, it plays the smallest card.
+With `USE_SAMPLING`, it plays each card against random hands of the
+opponent instead (`owl/sampling.py`): our card, the opponent's reply, and
+our best capture after it. On the benchmark it scores about the same, 35
+times slower, so it is off.
 
 When no card was discarded, the opponent's hand is known: then, once at
 most 10 cards are left in the two hands, the player searches the rest of
@@ -25,7 +25,7 @@ import time
 
 import sweepstone
 
-from owl import expect, rules, search, state, tracker
+from owl import expect, rules, sampling, search, state, tracker
 
 # How much the opponent's expected best reply counts against our capture
 RISK_WEIGHT = 0.5
@@ -39,6 +39,14 @@ SEARCH_TIME = 0.8
 SEARCH_ALPHA = 0.5
 # Cards left in both hands at or below which the end of the game is searched
 SEARCH_EXHAUSTIVE = 10
+# The sampling of the opponent's hand (see owl/sampling.py): at most
+# SAMPLES hands, within SAMPLE_TIME seconds; off, see above
+USE_SAMPLING = False
+SAMPLES = 24
+SAMPLE_TIME = 0.6
+SAMPLE_RISK = 0.5
+SAMPLE_FUTURE = 0.4
+SAMPLE_DEFENCE = 1.0
 
 
 class Player(sweepstone.Player):
@@ -70,7 +78,27 @@ class Player(sweepstone.Player):
                 return card
             except search.Timeout:
                 pass
+        if USE_SAMPLING and knowledge.unseen and len(status.hand) > 1:
+            return self.sample(status, knowledge)
         return self.look_ahead(status, knowledge)
+
+    def sample(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
+        """Plays the card with the best average over random hands of the opponent."""
+        result = sampling.estimate(
+            status.deck,
+            frozenset(status.table),
+            frozenset(status.hand),
+            knowledge.unseen,
+            knowledge.opponent_hand_size,
+            risk_weight=SAMPLE_RISK,
+            future_weight=SAMPLE_FUTURE,
+            defence=SAMPLE_DEFENCE,
+            samples=SAMPLES,
+            # The same position always gives the same draws
+            seed=hash(tuple(status.history)),
+            deadline=time.perf_counter() + SAMPLE_TIME,
+        )
+        return max(result.values, key=lambda c: (result.values[c], -c))
 
     def look_ahead(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
         """Plays the card with the best balance of gain, risk and future."""
