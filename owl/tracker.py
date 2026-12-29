@@ -1,13 +1,20 @@
-"""Card tracking: what the player knows about the game from its history.
+"""What the player knows of the hidden cards.
 
 `sweepstone.Status` gives the table, our hand, our captures, and the list of
 all the cards played, in order. The opponent's hand and captures are hidden,
 but they can be rebuilt: replaying `history` from an empty table, with the
 same rules, gives every capture of both players. What is left unknown is
 only which of the unseen cards the opponent holds, and which were discarded.
+
+With no other information, every set of `opponent_hand_size` unseen cards is
+equally likely to be the opponent's hand. `expected_best` gives the expected
+value of its best card exactly: with the values sorted from the best,
+`v[0] >= v[1] >= ...`, the best card of a hand of `k` among `n` cards is
+`v[i]` with probability `C(n - 1 - i, k - 1) / C(n, k)`.
 """
 
 from dataclasses import dataclass
+from math import comb
 
 import sweepstone
 
@@ -83,3 +90,24 @@ def analyze(status: sweepstone.Status) -> Knowledge:
         unseen=unseen,
         discarded_count=len(unseen) - opponent_hand_size,
     )
+
+
+def expected_best(values: list[float], hand_size: int) -> float:
+    """Returns the expected best of `hand_size` values drawn from `values`.
+
+    The draw is uniform, without replacement. With `hand_size` at least
+    `len(values)`, it is the best value; with no values, or an empty hand, 0.
+    """
+    n = len(values)
+    k = min(hand_size, n)
+    if k <= 0:
+        return 0.0
+    ordered = sorted(values, reverse=True)
+    if k == n:
+        return float(ordered[0])
+    total = comb(n, k)
+    expected = 0.0
+    # The best card cannot be one of the last k - 1: some card above it is in the hand
+    for i in range(n - k + 1):
+        expected += ordered[i] * comb(n - 1 - i, k - 1)
+    return expected / total
