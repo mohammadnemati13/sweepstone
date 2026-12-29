@@ -1,10 +1,11 @@
-"""The tests of Midnight Owl's engine, `owl/`.
+"""The tests of Midnight Owl: its engine, `owl/`, and its use of time.
 
 Run from `project-work`:
 
     uv run pytest submissions/mohammadnemati13/tests
 """
 
+import gc
 import itertools
 import random
 import sys
@@ -16,6 +17,7 @@ import sweepstone
 # The submission directory, as the framework does before loading player.py
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import player  # noqa: E402
 from owl import rules, search, tracker  # noqa: E402
 
 # --- Rules ---------------------------------------------------------------------
@@ -262,3 +264,39 @@ def test_exhaustive_search_is_exact() -> None:
         card, values = searcher.best_move(s)
         expected = maxn_brute_force(s, 0.5)
         assert values[card] == expected
+
+
+# --- Time --------------------------------------------------------------------
+
+
+DECK10 = {c: rules.card_value(c) for c in range(1, 11)}
+
+
+def status_without_discards() -> sweepstone.Status:
+    """The first move of a 10-card game: the opponent holds the other 5 cards."""
+    return sweepstone.Status(set(), {1, 4, 6, 8, 9}, [], set(), dict(DECK10), None, None, None)
+
+
+def test_search_stops_at_the_deadline() -> None:
+    s = search.from_hands(set(), {1, 4, 6, 8, 9}, {2, 3, 5, 7, 10})
+    searcher = search.Search(DECK10, alpha=0.5, exhaustive=10, deadline=0.0)
+    with pytest.raises(search.Timeout):
+        searcher.best_move(s)
+
+
+def test_player_falls_back_on_the_look_ahead(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No time at all for the search: the move comes from the look-ahead
+    monkeypatch.setattr(player, "SEARCH_TIME", -1.0)
+    owl = player.Player()
+    status = status_without_discards()
+    expected = owl.look_ahead(status, tracker.analyze(status))
+    assert owl.play(status) == expected
+
+
+def test_player_turns_off_the_garbage_collector() -> None:
+    gc.enable()
+    try:
+        player.Player().game_start(status_without_discards())
+        assert not gc.isenabled()
+    finally:
+        gc.enable()

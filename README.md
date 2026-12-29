@@ -18,6 +18,11 @@ smallest card on a tie. The opponent's captures and hand size are rebuilt
 from the history of the game. When no card was discarded, the opponent's
 hand is known, and the last 10 cards are searched exhaustively with max^n.
 
+Each move has 2 s. The search stops 0.8 s after the start of the move and
+falls back on the look-ahead. The garbage collector is turned off: its full
+collections over the cached captures stopped some moves for 0.35 s. With
+it off, the slowest move in the benchmark takes about 0.1 s.
+
 ## Files
 
 - `player.py`: the player.

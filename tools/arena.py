@@ -35,6 +35,9 @@ sys.path.insert(0, str(PROJECT_WORK))
 
 import sweepstone  # noqa: E402
 
+# A move longer than this, in seconds, is counted as slow
+SLOW_MOVE = 0.5
+
 
 # --- The reference opponents -------------------------------------------------
 
@@ -142,12 +145,15 @@ class Stats:
     wins: int = 0
     forfeits: int = 0
     max_move: float = 0.0
+    # Moves longer than SLOW_MOVE
+    slow_moves: int = 0
 
     def add(self, other: "Stats") -> None:
         self.points += other.points
         self.wins += other.wins
         self.forfeits += other.forfeits
         self.max_move = max(self.max_move, other.max_move)
+        self.slow_moves += other.slow_moves
 
 
 def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: list[Stats]) -> list[int]:
@@ -173,7 +179,9 @@ def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: li
             print(f"FORFEIT {players[p].NAME}: {type(error).__name__}: {error}")
             stats[p].forfeits += 1
             return [0, 0]
-        stats[p].max_move = max(stats[p].max_move, time.perf_counter() - start)
+        elapsed = time.perf_counter() - start
+        stats[p].max_move = max(stats[p].max_move, elapsed)
+        stats[p].slow_moves += elapsed > SLOW_MOVE
         if card not in hand[p]:
             print(f"FORFEIT {players[p].NAME}: illegal card {card!r}")
             stats[p].forfeits += 1
@@ -233,14 +241,14 @@ def main() -> None:
     opponents = ["random", "greedy", "cautious", "greedor"] if args.benchmark else [args.opponent]
     name = load_player(args.player).NAME
     print(f"{name}, {args.deals} deals per opponent, seed {args.seed}")
-    print(f"{'opponent':<24}{'points':>10}{'opp. pts':>10}{'ratio':>8}{'wins':>7}{'losses':>8}{'forfeits':>10}{'max move':>11}")
+    print(f"{'opponent':<24}{'points':>10}{'opp. pts':>10}{'ratio':>8}{'wins':>7}{'losses':>8}{'forfeits':>10}{'max move':>11}{'slow':>6}")
     for opponent in opponents:
         start = time.perf_counter()
         ours, theirs = match([args.player, opponent], args.deals, args.seed, args.jobs, args.no_discards)
         ratio = f"{ours.points / theirs.points:.3f}" if theirs.points > 0 else "-"
         print(
             f"{load_player(opponent).NAME:<24}{ours.points:>10}{theirs.points:>10}{ratio:>8}{ours.wins:>7}"
-            f"{theirs.wins:>8}{ours.forfeits:>10}{ours.max_move * 1000:>9.0f}ms   ({time.perf_counter() - start:.0f} s)"
+            f"{theirs.wins:>8}{ours.forfeits:>10}{ours.max_move * 1000:>9.0f}ms{ours.slow_moves:>6}   ({time.perf_counter() - start:.0f} s)"
         )
 
 
