@@ -64,6 +64,8 @@ Midnight Owl against itself went from 0.43 s to 0.27 s, with the same moves.
 | `owl/rules.py` | The rules, reimplemented and cached. |
 | `owl/tracker.py` | What the player knows of the hidden cards, rebuilt from the history. |
 | `owl/expect.py` | The expected best capture of the opponent, over all its possible hands. |
+| `owl/state.py` | The state of a game with perfect information, immutable and hashable. |
+| `owl/search.py` | A depth-limited max^n search, exhaustive near the end of the game. |
 | `tools/check_rules.py` | Checks `owl/rules.py` against the framework (run from `project-work`). |
 | `tools/check_tracker.py` | Checks `owl/tracker.py` against the hidden state of random games. |
 | `tools/arena.py` | A local arena: two players on many random deals, fast (run from `project-work`). |
@@ -226,3 +228,42 @@ Results of this version:
 
 Against Greedor our points grew from 572,492 to 876,646 (+53%), and against
 Oracle from 26,480 to 38,098, with about 5 ms per move.
+
+## Search with perfect information
+
+`owl/state.py` is the state of a game seen from above: the table, both
+hands, the points of both sides from now on, and who moves. It is immutable
+and hashable, so that a search can memoize the positions it has seen.
+`owl/search.py` searches such games with max^n: Sweepstone is not zero-sum,
+so instead of minimax each side picks the move that maximizes its own points
+minus `alpha` times the other side's. Away from the end, the search is
+limited to `depth` plies and to the `width` most promising moves at the
+inner nodes (ordered by the points they capture; a card that captures
+nothing is penalized by half its value). When few cards are left, it goes to
+the end of the game, with no pruning. A deadline stops it, and the player
+then falls back on the one-move look-ahead. `tests/test_search.py` checks
+the moves of a state, and the exhaustive search against a plain max^n on 40
+random endgames of 8 cards.
+
+The opponent's hand is known only when no card was discarded. The arena and
+the benchmark take `--no-discards` to play only such deals. On 100 of them
+per opponent (seed 2026), the points of Midnight Owl:
+
+| Version | vs Greedy | vs Cautious | Longest move |
+| --- | ---: | ---: | ---: |
+| one-move look-ahead only (before) | 125,114 | 99,560 | 0.5 s |
+| search, 2 plies, width 5, leaves scored by points only | 86,284 | 47,424 | 0.3 s |
+| search, 4 plies, width 5, leaves scored by points only | 111,912 | 87,884 | 0.9 s |
+| look-ahead, then exhaustive search of the last 8 cards | 126,056 | 100,252 | 0.5 s |
+| **look-ahead, then exhaustive search of the last 10 cards (alpha 0.5)** | **126,542** | **100,750** | 0.5 s |
+| look-ahead, then exhaustive search of the last 12 cards | 126,508 | 100,986 | 1.2 s |
+
+A shallow search that scores its leaves only by the points captured is much
+worse than the look-ahead: it sees nothing beyond its horizon, while the
+look-ahead weighs the opponent's reply and our next capture. The exhaustive
+search of the end of the game is exact, but it adds only about 1%: the last
+moves are worth little next to the whole game. Searching the last 12 cards
+instead of 10 gains nothing more and comes too close to the time limit. On
+the usual deals, with discards, nothing changes: 876,784 points against
+Greedor on 1,000 deals, against 876,646 before. To search the whole game,
+the leaves need a better evaluation, and the hidden hand must be sampled.

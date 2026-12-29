@@ -79,10 +79,12 @@ class Deal:
     hands: tuple[frozenset[int], frozenset[int]]
 
 
-def random_deal(rng: random.Random, number: int) -> Deal:
+def random_deal(rng: random.Random, number: int, no_discards: bool = False) -> Deal:
     """A random deal of the sizes of the competition."""
     num_cards = rng.randint(10, 100)
-    discarded = rng.randint(0, num_cards // 2)
+    discarded = 0 if no_discards else rng.randint(0, num_cards // 2)
+    if no_discards and num_cards % 2:
+        num_cards -= 1  # an even deck, all of it dealt
     # Both players get the same number of cards
     if (num_cards - discarded) % 2:
         discarded += 1 if discarded < num_cards // 2 else -1
@@ -172,13 +174,13 @@ def play_game(players: list[sweepstone.Player], deal: Deal, first: int, stats: l
     return [sum(deck[c] for c in captured[p]) for p in (0, 1)], None
 
 
-def play_deals(paths: list[str], seed: int, first_deal: int, count: int) -> tuple[list[Stats], list[Game]]:
+def play_deals(paths: list[str], seed: int, first_deal: int, count: int, no_discards: bool = False) -> tuple[list[Stats], list[Game]]:
     """Plays deals `first_deal` to `first_deal + count - 1`, both orders each."""
     classes = [load_player(path) for path in paths]
     stats = [Stats(), Stats()]
     games = []
     for number in range(first_deal, first_deal + count):
-        deal = random_deal(random.Random(f"{seed}-{number}"), number)
+        deal = random_deal(random.Random(f"{seed}-{number}"), number, no_discards)
         # A new Player object for each deal, as a new match in the competition
         players = [cls() for cls in classes]
         for first in (0, 1):
@@ -237,6 +239,7 @@ def main() -> None:
     parser.add_argument("--deals", type=int, default=100, help="the number of random deals (default: 100)")
     parser.add_argument("--seed", type=int, default=2026, help="the seed of the deals (default: 2026)")
     parser.add_argument("--jobs", type=int, default=1, help="processes in parallel (default: 1)")
+    parser.add_argument("--no-discards", action="store_true", help="deal every card: the opponent's hand is known")
     parser.add_argument("--by-size", action="store_true", help="also split the results by the size of the deal")
     parser.add_argument("--csv", metavar="FILE", help="write every game to FILE")
     args = parser.parse_args()
@@ -248,10 +251,10 @@ def main() -> None:
     chunk = -(-args.deals // args.jobs)
     ranges = [(i, min(chunk, args.deals - i)) for i in range(0, args.deals, chunk)]
     if args.jobs == 1:
-        parts = [play_deals(args.players, args.seed, i, n) for i, n in ranges]
+        parts = [play_deals(args.players, args.seed, i, n, args.no_discards) for i, n in ranges]
     else:
         with ProcessPoolExecutor(args.jobs) as pool:
-            futures = [pool.submit(play_deals, args.players, args.seed, i, n) for i, n in ranges]
+            futures = [pool.submit(play_deals, args.players, args.seed, i, n, args.no_discards) for i, n in ranges]
             parts = [f.result() for f in futures]
     stats = merge([p[0] for p in parts])
     games = [g for p in parts for g in p[1]]

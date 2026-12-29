@@ -37,6 +37,7 @@ def main() -> None:
     parser.add_argument("--deals", type=int, default=200, help="random deals for each opponent (default: 200)")
     parser.add_argument("--seed", type=int, default=2026, help="the seed of the deals (default: 2026)")
     parser.add_argument("--jobs", type=int, default=1, help="processes in parallel (default: 1)")
+    parser.add_argument("--no-discards", action="store_true", help="deal every card: the opponent's hand is known")
     parser.add_argument("--csv", metavar="FILE", help="write the table to FILE")
     args = parser.parse_args()
 
@@ -47,7 +48,7 @@ def main() -> None:
         chunk = -(-args.deals // args.jobs)
         ranges = [(i, min(chunk, args.deals - i)) for i in range(0, args.deals, chunk)]
         with ProcessPoolExecutor(args.jobs) as pool:
-            parts = [f.result() for f in [pool.submit(arena.play_deals, paths, args.seed, i, n) for i, n in ranges]]
+            parts = [f.result() for f in [pool.submit(arena.play_deals, paths, args.seed, i, n, args.no_discards) for i, n in ranges]]
         ours, theirs = arena.merge([p[0] for p in parts])
         games = sum(len(p[1]) for p in parts)
         ratio = ours.points / theirs.points if theirs.points > 0 else float("inf")
