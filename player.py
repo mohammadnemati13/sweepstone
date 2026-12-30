@@ -10,7 +10,10 @@ Near the end, once at most 10 cards are left in the two hands, the player
 searches the rest of the game exhaustively. When no card was discarded, the
 opponent's hand is known, and there is one search; otherwise, if the unseen
 cards allow at most 10 hands for the opponent, the player searches each of
-them and plays the card that is best on average. One search memo is kept
+them and plays the card that is best on average, and if they allow more, it
+searches a sample of 10 of them. Against the Oracle of Phantom Hands, most
+of the points we lost were lost in the last quarter of the game, with many
+unseen cards: the sample won them back. One search memo is kept
 for the whole game, and the player falls back on the look-ahead if the
 search runs out of time.
 
@@ -26,6 +29,7 @@ its memory.
 """
 
 import gc
+import random
 import time
 from itertools import combinations
 from math import comb
@@ -48,6 +52,8 @@ SEARCH_EXHAUSTIVE = 10
 # The most hands the opponent may hold for which the end is searched (with
 # no card discarded, there is only one)
 SEARCH_HANDS = 10
+# The hands sampled when the opponent may hold more than SEARCH_HANDS
+SEARCH_SAMPLES = 10
 
 
 class Player(sweepstone.Player):
@@ -69,8 +75,7 @@ class Player(sweepstone.Player):
         deadline = time.perf_counter() + SEARCH_TIME
         knowledge = tracker.analyze(status)
         size = knowledge.opponent_hand_size
-        hands = comb(len(knowledge.unseen), size)
-        if size and len(status.hand) + size <= SEARCH_EXHAUSTIVE and hands <= SEARCH_HANDS:
+        if size and len(status.hand) + size <= SEARCH_EXHAUSTIVE:
             if self.searcher is None:
                 self.searcher = search.Search(status.deck, alpha=SEARCH_ALPHA, exhaustive=SEARCH_EXHAUSTIVE)
             # The same search for the whole game: its memo already holds the
@@ -89,8 +94,16 @@ class Player(sweepstone.Player):
         capture to the end minus alpha times the opponent's.
         """
         searcher = self.searcher
+        unseen = sorted(knowledge.unseen)
+        size = knowledge.opponent_hand_size
+        if comb(len(unseen), size) <= SEARCH_HANDS:
+            hands = list(combinations(unseen, size))
+        else:
+            # Too many hands: a sample, the same each time the game is here
+            rng = random.Random(str(status.history))
+            hands = [rng.sample(unseen, size) for _ in range(SEARCH_SAMPLES)]
         total = dict.fromkeys(status.hand, 0.0)
-        for theirs in combinations(sorted(knowledge.unseen), knowledge.opponent_hand_size):
+        for theirs in hands:
             root = search.from_hands(status.table, status.hand, set(theirs))
             _, values = searcher.best_move(root)
             for card, scores in values.items():

@@ -313,6 +313,21 @@ def test_endgame_averages_over_the_hidden_hands() -> None:
     assert owl.play(status) == expected
 
 
+
+def test_endgame_samples_the_hands_when_there_are_too_many() -> None:
+    # 20 cards, 3 each, 14 discarded: 680 hands, more than SEARCH_HANDS, so
+    # SEARCH_SAMPLES of them are searched, the same ones each time
+    deck = {c: rules.card_value(c) for c in range(1, 21)}
+    status = sweepstone.Status(set(), {2, 9, 16}, [], set(), deck, None, None, None)
+    moves = set()
+    for _ in range(3):
+        owl = player.Player()
+        owl.game_start(status)
+        moves.add(owl.endgame(status, tracker.analyze(status)))
+    assert len(moves) == 1
+    assert moves <= status.hand
+
+
 # --- Time --------------------------------------------------------------------
 
 

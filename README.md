@@ -20,13 +20,14 @@ from the history of the game.
 The last 10 cards are searched exhaustively with max^n. When no card was
 discarded, the opponent's hand is known; otherwise, if the unseen cards
 leave it at most 10 possible hands, each one is searched and the card best
-on average is played. One memo serves the whole game, so each move reuses
-the positions searched on the last one.
+on average is played; if they leave more, a sample of 10 hands is searched.
+One memo serves the whole game, so each move reuses the positions searched
+on the last one.
 
 Each move has 2 s. The search stops 0.8 s after the start of the move and
 falls back on the look-ahead. The garbage collector is turned off: its full
 collections over the cached captures stopped some moves for 0.35 s. The
-slowest move in the benchmark takes about 0.4 s.
+slowest move in the benchmark takes about 0.6 s.
 
 ## Files
 
@@ -35,9 +36,10 @@ slowest move in the benchmark takes about 0.4 s.
 - `owl/tracker.py`: what the player knows of the hidden cards, and the
   opponent's expected reply.
 - `owl/search.py`: the state of a game and the max^n search.
-- `tools/arena.py`: plays the player on many random deals against Greedor
-  and reference opponents (random, greedy, cautious).
-- `tests/test_owl.py`: the tests of the engine.
+- `tools/arena.py`: plays the player on many random deals against Greedor,
+  the Oracle of Phantom Hands, and reference opponents (random, greedy,
+  cautious); `--details` splits the points by deck size and game quarter.
+- `tests/test_owl.py`: the tests of the engine and of the player.
 
 From `project-work`:
 
@@ -50,5 +52,9 @@ From `project-work`:
 
 | Opponent | Midnight Owl | Opponent |
 | --- | ---: | ---: |
-| Greedor the Collector | 179,070 | 85,716 |
-| Reference Cautious | 139,484 | 92,026 |
+| Greedor the Collector | 179,894 | 91,972 |
+| Reference Cautious | 141,534 | 97,306 |
+
+Against the Oracle of Phantom Hands, the stronger example player of the
+course, on the first 80 of these deals: 61,586 points to its 66,938 (it
+thinks 0.75 s per move, so its points vary a little from run to run).

@@ -9,13 +9,18 @@ card forfeits the game. The deals depend only on the seed.
 
 A player is a `player.py` file, or one of the reference opponents defined
 here: `random`, `greedy` (the strategy of Greedor), `cautious` (it only
-defends), and `greedor` (Greedor the Collector itself).
+defends), `greedor` (Greedor the Collector itself), and `oracle` (the
+Oracle of Phantom Hands, the stronger example of the course, which thinks
+for 0.75 s on each move: 40 deals take about 10 minutes with 4 jobs).
+`--details` splits the points by size of the deck and by quarter of the
+game, to see where they are won or lost.
 
 Run from `project-work`:
 
     uv run python submissions/mohammadnemati13/tools/arena.py --jobs 4
     uv run python submissions/mohammadnemati13/tools/arena.py cautious --deals 500 --jobs 4
     uv run python submissions/mohammadnemati13/tools/arena.py --benchmark --jobs 4
+    uv run python submissions/mohammadnemati13/tools/arena.py oracle --deals 40 --jobs 4 --details
 """
 
 import argparse
@@ -25,13 +30,14 @@ import random
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
 PROJECT_WORK = HERE.parents[3]
 OWL = str(HERE.parents[1] / "player.py")
 GREEDOR = str(PROJECT_WORK / "submissions" / "avid-accumulator" / "player.py")
+ORACLE = str(PROJECT_WORK / "submissions" / "anthropic-claude" / "player.py")
 sys.path.insert(0, str(PROJECT_WORK))
 
 import sweepstone  # noqa: E402
@@ -102,7 +108,7 @@ def load_player(name: str) -> type[sweepstone.Player]:
     """A reference opponent by name, or the class `Player` of a player.py file."""
     if name in REFERENCES:
         return REFERENCES[name]
-    path = str(Path(GREEDOR if name == "greedor" else name).resolve())
+    path = str(Path({"greedor": GREEDOR, "oracle": ORACLE}.get(name, name)).resolve())
     sys.path.insert(0, str(Path(path).parent))
     spec = importlib.util.spec_from_file_location(f"arena_{abs(hash(path))}", path)
     module = importlib.util.module_from_spec(spec)
@@ -148,6 +154,9 @@ class Stats:
     max_move: float = 0.0
     # Moves longer than SLOW_MOVE
     slow_moves: int = 0
+    # The points by size of the deck, and by quarter of the game
+    by_size: dict[str, int] = field(default_factory=dict)
+    by_quarter: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
 
     def add(self, other: "Stats") -> None:
         self.points += other.points
@@ -155,6 +164,14 @@ class Stats:
         self.forfeits += other.forfeits
         self.max_move = max(self.max_move, other.max_move)
         self.slow_moves += other.slow_moves
+        for size, points in other.by_size.items():
+            self.by_size[size] = self.by_size.get(size, 0) + points
+        self.by_quarter = [a + b for a, b in zip(self.by_quarter, other.by_quarter)]
+
+
+def size_class(num_cards: int) -> str:
+    """The class of a deck by its number of cards: 10-39, 40-69, 70-100."""
+    return "10-39" if num_cards < 40 else "40-69" if num_cards < 70 else "70-100"
 
 
 def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: list[Stats]) -> list[int]:
@@ -171,7 +188,8 @@ def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: li
 
     for p in (0, 1):
         players[p].game_start(status(p))
-    for turn in range(2 * len(hands[0])):
+    turns = 2 * len(hands[0])
+    for turn in range(turns):
         p = order[turn % 2]
         start = time.perf_counter()
         try:
@@ -193,9 +211,14 @@ def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: li
         if taken:
             table -= taken
             captured[p] |= taken
+            stats[p].by_quarter[4 * turn // turns] += sum(deck[c] for c in taken)
         else:
             table.add(card)
-    return [sum(deck[c] for c in captured[p]) for p in (0, 1)]
+    scores = [sum(deck[c] for c in captured[p]) for p in (0, 1)]
+    for p in (0, 1):
+        size = size_class(num_cards)
+        stats[p].by_size[size] = stats[p].by_size.get(size, 0) + scores[p]
+    return scores
 
 
 def play_deals(names: list[str], seed: int, first_deal: int, count: int, no_discards: bool) -> list[Stats]:
@@ -236,13 +259,14 @@ def match(names: list[str], deals: int, seed: int, jobs: int, no_discards: bool)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("opponent", nargs="?", default="greedor", help="a player.py, or random, greedy, cautious, greedor")
+    parser.add_argument("opponent", nargs="?", default="greedor", help="a player.py, or random, greedy, cautious, greedor, oracle")
     parser.add_argument("--player", default=OWL, help="the player to test (default: Midnight Owl)")
     parser.add_argument("--deals", type=int, default=200, help="random deals (default: 200)")
     parser.add_argument("--seed", type=int, default=2026, help="the seed of the deals (default: 2026)")
     parser.add_argument("--jobs", type=int, default=1, help="processes in parallel (default: 1)")
     parser.add_argument("--no-discards", action="store_true", help="deal every card: the opponent's hand is known")
     parser.add_argument("--benchmark", action="store_true", help="play against every reference opponent and Greedor")
+    parser.add_argument("--details", action="store_true", help="the points by size of the deck and quarter of the game")
     args = parser.parse_args()
 
     opponents = ["random", "greedy", "cautious", "greedor"] if args.benchmark else [args.opponent]
@@ -257,6 +281,13 @@ def main() -> None:
             f"{load_player(opponent).NAME:<24}{ours.points:>10}{theirs.points:>10}{ratio:>8}{ours.wins:>7}"
             f"{theirs.wins:>8}{ours.forfeits:>10}{ours.max_move * 1000:>9.0f}ms{ours.slow_moves:>6}   ({time.perf_counter() - start:.0f} s)"
         )
+        if args.details:
+            for size in ("10-39", "40-69", "70-100"):
+                a, b = ours.by_size.get(size, 0), theirs.by_size.get(size, 0)
+                print(f"  {size + ' cards':<22}{a:>10}{b:>10}{a - b:>+10}")
+            for quarter in range(4):
+                a, b = ours.by_quarter[quarter], theirs.by_quarter[quarter]
+                print(f"  {'quarter ' + str(quarter + 1):<22}{a:>10}{b:>10}{a - b:>+10}")
 
 
 if __name__ == "__main__":
