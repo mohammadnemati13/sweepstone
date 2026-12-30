@@ -3,7 +3,10 @@
 The search needs both hands: the real game hides the opponent's, so it is
 used only when the player knows it (no card was discarded). A `State` is
 immutable and hashable, so that the search can memoize the positions it has
-already seen.
+already seen. The memo stores the points still to come from a position, not
+the points so far, so that one `Search` can be kept for a whole game: the
+positions searched on one move come back on the next ones, and the work
+done before a timeout is not lost.
 
 Sweepstone is not zero-sum, so the search is not minimax: each side picks
 the move that maximizes its own points minus `alpha` times the other side's
@@ -85,7 +88,8 @@ class Search:
         # Cards left in both hands at or below which the search is exhaustive
         self.exhaustive = exhaustive
         self.deadline = deadline
-        self.memo: dict[tuple[State, int], tuple[float, float]] = {}
+        # (table, hands, side to move, depth, width) -> points still to come
+        self.memo: dict[tuple, tuple[float, float]] = {}
         self.nodes = 0
 
     def utility(self, scores: tuple[float, float], side: int) -> float:
@@ -112,9 +116,9 @@ class Search:
         """The points of both sides from `state` on, with best play."""
         if state.is_over() or depth == 0:
             return state.scores
-        key = (state, depth)
+        key = (state.table, state.hands, state.to_move, depth, self.width)
         if (cached := self.memo.get(key)) is not None:
-            return cached
+            return (state.scores[0] + cached[0], state.scores[1] + cached[1])
         self.nodes += 1
         if self.deadline is not None and self.nodes % 256 == 0 and time.perf_counter() > self.deadline:
             raise Timeout
@@ -127,7 +131,7 @@ class Search:
             result = self.value(state.play(card, self.deck), depth - 1)
             if best is None or self.utility(result, side) > self.utility(best, side):
                 best = result
-        self.memo[key] = best
+        self.memo[key] = (best[0] - state.scores[0], best[1] - state.scores[1])
         return best
 
     def best_move(self, state: State) -> tuple[int, dict[int, tuple[float, float]]]:

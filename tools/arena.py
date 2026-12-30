@@ -19,6 +19,7 @@ Run from `project-work`:
 """
 
 import argparse
+import gc
 import importlib.util
 import random
 import sys
@@ -211,6 +212,12 @@ def play_deals(names: list[str], seed: int, first_deal: int, count: int, no_disc
             stats[1].points += scores[1]
             if scores[0] != scores[1]:
                 stats[0 if scores[0] > scores[1] else 1].wins += 1
+        # In the competition each player has its own process. Here they share
+        # one, and Midnight Owl turns off the garbage collector, so the cycles
+        # made by the other player (and by sweepstone.determine_capture) are
+        # collected every 10 deals, out of the timed moves
+        if number % 10 == 9:
+            gc.collect()
     return stats
 
 

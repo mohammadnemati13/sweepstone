@@ -266,6 +266,53 @@ def test_exhaustive_search_is_exact() -> None:
         assert values[card] == expected
 
 
+def test_memo_is_kept_from_one_move_to_the_next() -> None:
+    # The memo holds the points still to come, so a position reached after
+    # two moves gets the same values from the old search as from a new one
+    rng = random.Random(3)
+    for _ in range(20):
+        cards = rng.sample(range(1, 21), 10)
+        s = search.from_hands(set(cards[:2]), set(cards[2:6]), set(cards[6:10]))
+        kept = search.Search(DECK20, alpha=0.5, exhaustive=10)
+        first, _ = kept.best_move(s)
+        reply = min(s.play(first, DECK20).moves())
+        later = search.from_hands(set(s.play(first, DECK20).play(reply, DECK20).table), s.hands[0] - {first}, s.hands[1] - {reply})
+        fresh = search.Search(DECK20, alpha=0.5, exhaustive=10)
+        assert kept.best_move(later) == fresh.best_move(later)
+
+
+# --- Endgame -----------------------------------------------------------------
+
+
+DECK8 = {c: rules.card_value(c) for c in range(1, 9)}
+
+
+def test_endgame_with_a_known_hand_is_the_search() -> None:
+    owl = player.Player()
+    status = sweepstone.Status(set(), {1, 4, 6, 8, 9}, [], set(), dict(DECK10), None, None, None)
+    owl.game_start(status)
+    root = search.from_hands(set(), {1, 4, 6, 8, 9}, {2, 3, 5, 7, 10})
+    card, _ = search.Search(DECK10, alpha=player.SEARCH_ALPHA, exhaustive=10).best_move(root)
+    assert owl.endgame(status, tracker.analyze(status)) == card
+
+
+def test_endgame_averages_over_the_hidden_hands() -> None:
+    # 8 cards, 3 each, 2 discarded: the opponent holds 3 of the 5 unseen
+    # cards, so it may hold 10 hands
+    owl = player.Player()
+    status = sweepstone.Status(set(), {2, 5, 8}, [], set(), dict(DECK8), None, None, None)
+    owl.game_start(status)
+    total = dict.fromkeys(status.hand, 0.0)
+    for theirs in itertools.combinations([1, 3, 4, 6, 7], 3):
+        fresh = search.Search(DECK8, alpha=player.SEARCH_ALPHA, exhaustive=10)
+        _, values = fresh.best_move(search.from_hands(set(), {2, 5, 8}, set(theirs)))
+        for card, scores in values.items():
+            total[card] += fresh.utility(scores, search.US)
+    expected = max(total, key=lambda c: (total[c], -c))
+    assert owl.endgame(status, tracker.analyze(status)) == expected
+    assert owl.play(status) == expected
+
+
 # --- Time --------------------------------------------------------------------
 
 

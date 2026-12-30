@@ -6,10 +6,13 @@ capture in reply, over all the hands it may hold, and the points we could
 capture on our next move, if the opponent leaves the table alone. On a tie,
 it plays the smallest card.
 
-When no card was discarded, the opponent's hand is known: then, once at
-most 10 cards are left in the two hands, the player searches the rest of
-the game exhaustively, and falls back on the look-ahead if the search runs
-out of time.
+Near the end, once at most 10 cards are left in the two hands, the player
+searches the rest of the game exhaustively. When no card was discarded, the
+opponent's hand is known, and there is one search; otherwise, if the unseen
+cards allow at most 10 hands for the opponent, the player searches each of
+them and plays the card that is best on average. One search memo is kept
+for the whole game, and the player falls back on the look-ahead if the
+search runs out of time.
 
 The engine is in `owl/`: the rules, the card tracking and the expected
 reply, and the search.
@@ -24,6 +27,8 @@ its memory.
 
 import gc
 import time
+from itertools import combinations
+from math import comb
 
 import sweepstone
 
@@ -40,6 +45,9 @@ SEARCH_TIME = 0.8
 SEARCH_ALPHA = 0.5
 # Cards left in both hands at or below which the end of the game is searched
 SEARCH_EXHAUSTIVE = 10
+# The most hands the opponent may hold for which the end is searched (with
+# no card discarded, there is only one)
+SEARCH_HANDS = 10
 
 
 class Player(sweepstone.Player):
@@ -49,30 +57,45 @@ class Player(sweepstone.Player):
 
     def __init__(self) -> None:
         super().__init__()
+        self.searcher: search.Search | None = None
 
     def game_start(self, status: sweepstone.Status) -> None:
-        """Turns off the garbage collector, which paused some moves."""
+        """Starts a new search memo, and turns off the garbage collector."""
         gc.disable()
+        self.searcher = search.Search(status.deck, alpha=SEARCH_ALPHA, exhaustive=SEARCH_EXHAUSTIVE)
 
     def play(self, status: sweepstone.Status) -> int:
-        """Searches the end of the game if the opponent's hand is known, else looks ahead."""
+        """Searches the end of the game if few hands are possible, else looks ahead."""
         deadline = time.perf_counter() + SEARCH_TIME
         knowledge = tracker.analyze(status)
-        left = len(status.hand) + len(knowledge.unseen)
-        if knowledge.opponent_hand_known and knowledge.unseen and left <= SEARCH_EXHAUSTIVE:
-            searcher = search.Search(
-                status.deck,
-                alpha=SEARCH_ALPHA,
-                exhaustive=SEARCH_EXHAUSTIVE,
-                deadline=deadline,
-            )
-            root = search.from_hands(status.table, status.hand, set(knowledge.unseen))
+        size = knowledge.opponent_hand_size
+        hands = comb(len(knowledge.unseen), size)
+        if size and len(status.hand) + size <= SEARCH_EXHAUSTIVE and hands <= SEARCH_HANDS:
+            if self.searcher is None:
+                self.searcher = search.Search(status.deck, alpha=SEARCH_ALPHA, exhaustive=SEARCH_EXHAUSTIVE)
+            # The same search for the whole game: its memo already holds the
+            # positions searched on our last moves
+            self.searcher.deadline = deadline
             try:
-                card, _ = searcher.best_move(root)
-                return card
+                return self.endgame(status, knowledge)
             except search.Timeout:
                 pass
         return self.look_ahead(status, knowledge)
+
+    def endgame(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
+        """Searches the end of the game for every hand the opponent may hold.
+
+        Each card gets its average value over the hands: the points we
+        capture to the end minus alpha times the opponent's.
+        """
+        searcher = self.searcher
+        total = dict.fromkeys(status.hand, 0.0)
+        for theirs in combinations(sorted(knowledge.unseen), knowledge.opponent_hand_size):
+            root = search.from_hands(status.table, status.hand, set(theirs))
+            _, values = searcher.best_move(root)
+            for card, scores in values.items():
+                total[card] += searcher.utility(scores, search.US)
+        return max(total, key=lambda c: (total[c], -c))
 
     def look_ahead(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
         """Plays the card with the best balance of gain, risk and future."""
