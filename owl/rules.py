@@ -11,33 +11,6 @@ from functools import lru_cache
 type Table = frozenset[int]
 
 
-def is_prime(n: int) -> bool:
-    """Returns whether `n` is a prime number."""
-    if n < 2:
-        return False
-    if n % 2 == 0:
-        return n == 2
-    d = 3
-    while d * d <= n:
-        if n % d == 0:
-            return False
-        d += 2
-    return True
-
-
-def card_value(card: int) -> int:
-    """Returns the points of `card`: doubled if a power of two, negated if prime.
-
-    1 is not counted as a power of two: it is worth 1.
-    """
-    value = card
-    if card > 1 and card & (card - 1) == 0:
-        value *= 2
-    if is_prime(card):
-        value = -value
-    return value
-
-
 def _pick(
     numbers: tuple[int, ...],
     prefix: list[int],

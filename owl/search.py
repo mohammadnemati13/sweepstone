@@ -95,7 +95,6 @@ class Search:
         self.deadline = deadline
         # (table, hands, side to move, depth, width) -> points still to come
         self.memo: dict[tuple, tuple[float, float]] = {}
-        self.nodes = 0
 
     def utility(self, scores: tuple[float, float], side: int) -> float:
         """What `side` maximizes: its points minus alpha times the other's."""
@@ -130,8 +129,9 @@ class Search:
             credit = (self.leaf * max(0, nexts[0]), self.leaf * max(0, nexts[1]))
             self.memo[key] = credit
             return (state.scores[0] + credit[0], state.scores[1] + credit[1])
-        self.nodes += 1
-        if self.deadline is not None and self.nodes % 256 == 0 and time.perf_counter() > self.deadline:
+        # Checked at every position: one with many cards takes a while, and the
+        # clock costs almost nothing
+        if self.deadline is not None and time.perf_counter() > self.deadline:
             raise Timeout
         moves = self.ordered(state)
         if len(moves) > self.width:
@@ -154,7 +154,9 @@ class Search:
         left = len(state.hands[0]) + len(state.hands[1])
         if left <= self.exhaustive:
             depth, saved_width = left, self.width
-            self.width = left  # no pruning: the end of the game is searched fully
+            # No pruning: the end of the game is searched fully. The width is part
+            # of the memo's key, so it must not change from one move to the next
+            self.width = self.exhaustive
         else:
             depth, saved_width = self.depth, self.width
         try:
