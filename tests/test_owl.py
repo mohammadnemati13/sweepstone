@@ -365,6 +365,45 @@ def test_memo_is_kept_from_one_move_to_the_next() -> None:
         assert kept.best_move(later) == fresh.best_move(later)
 
 
+def test_search_credits_the_next_captures_where_it_stops() -> None:
+    # One move deep: we play 2, which captures nothing. On {2, 4, 6} our 10
+    # could then take 4 + 6, and the opponent's 8 could take 2 + 6
+    s = search.from_hands({4, 6}, {2, 10}, {8, 1})
+    searcher = search.Search(DECK20, alpha=0.5, depth=1, exhaustive=0, leaf=0.5)
+    _, values = searcher.best_move(s, [2])
+    assert list(values) == [2]
+    assert values[2] == (0.5 * (10 + 8 + 6), 0.5 * (16 - 4 + 6))
+
+
+# --- Middle of the game ------------------------------------------------------
+
+
+def test_middle_searches_the_same_hands_each_time() -> None:
+    # 40 cards, 12 each: far from the end, with an opponent's hand unknown
+    deck = {c: rules.card_value(c) for c in range(1, 41)}
+    cards = random.Random(5).sample(range(1, 41), 12)
+    status = sweepstone.Status(set(), set(cards), [], set(), deck, None, None, None)
+    moves = set()
+    for _ in range(2):
+        owl = player.Player()
+        owl.game_start(status)
+        moves.add(owl.middle(status, tracker.analyze(status)))
+        assert owl.play(status) in moves
+    assert len(moves) == 1
+    assert moves <= status.hand
+
+
+def test_middle_sets_a_trap_that_only_we_can_take() -> None:
+    # On {12}, our 8 makes 12 + 8 = 20, and only our 20 takes both: no
+    # single card of the opponent does
+    deck = {c: rules.card_value(c) for c in range(1, 31)}
+    hand = {3, 7, 8, 11, 17, 20}
+    status = sweepstone.Status({12}, hand, [12], set(), deck, None, None, None)
+    owl = player.Player()
+    owl.game_start(status)
+    assert owl.play(status) == 8
+
+
 # --- Endgame -----------------------------------------------------------------
 
 

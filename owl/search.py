@@ -1,7 +1,7 @@
 """A max^n search over games of perfect information.
 
-The search needs both hands: the real game hides the opponent's, so it is
-used only when the player knows it (no card was discarded). A `State` is
+The search needs both hands. The real game hides the opponent's, so the
+player searches with several hands that the opponent may hold. A `State` is
 immutable and hashable, so that the search can memoize the positions it has
 already seen. The memo stores the points still to come from a position, not
 the points so far, so that one `Search` can be kept for a whole game: the
@@ -12,8 +12,10 @@ Sweepstone is not zero-sum, so the search is not minimax: each side picks
 the move that maximizes its own points minus `alpha` times the other side's
 (max^n with two players). Away from the end of the game, the search stops at
 `depth` plies and only the `width` most promising moves are explored at the
-inner nodes (all of them at the root). Near the end, when few cards are
-left, the search goes to the end of the game.
+inner nodes. The points alone would say nothing of the table left there, so
+each side also gets a share `leaf` of the best capture it could make on it.
+Near the end, when few cards are left, the search goes to the end of the
+game.
 """
 
 import time
@@ -79,6 +81,7 @@ class Search:
         depth: int = 4,
         width: int = 5,
         exhaustive: int = 10,
+        leaf: float = 0.0,
         deadline: float | None = None,
     ) -> None:
         self.deck = deck
@@ -87,6 +90,8 @@ class Search:
         self.width = width
         # Cards left in both hands at or below which the search is exhaustive
         self.exhaustive = exhaustive
+        # The share of the best next capture of each side, where the search stops
+        self.leaf = leaf
         self.deadline = deadline
         # (table, hands, side to move, depth, width) -> points still to come
         self.memo: dict[tuple, tuple[float, float]] = {}
@@ -114,11 +119,17 @@ class Search:
 
     def value(self, state: State, depth: int) -> tuple[float, float]:
         """The points of both sides from `state` on, with best play."""
-        if state.is_over() or depth == 0:
+        if state.is_over():
             return state.scores
         key = (state.table, state.hands, state.to_move, depth, self.width)
         if (cached := self.memo.get(key)) is not None:
             return (state.scores[0] + cached[0], state.scores[1] + cached[1])
+        if depth == 0:
+            # What each side could capture next, if the table stayed as it is
+            nexts = [max((rules.gain(self.deck, state.table, c) for c in hand), default=0) for hand in state.hands]
+            credit = (self.leaf * max(0, nexts[0]), self.leaf * max(0, nexts[1]))
+            self.memo[key] = credit
+            return (state.scores[0] + credit[0], state.scores[1] + credit[1])
         self.nodes += 1
         if self.deadline is not None and self.nodes % 256 == 0 and time.perf_counter() > self.deadline:
             raise Timeout
@@ -134,10 +145,11 @@ class Search:
         self.memo[key] = (best[0] - state.scores[0], best[1] - state.scores[1])
         return best
 
-    def best_move(self, state: State) -> tuple[int, dict[int, tuple[float, float]]]:
+    def best_move(self, state: State, cards: list[int] | None = None) -> tuple[int, dict[int, tuple[float, float]]]:
         """The best move of the side to move, and the value of every move.
 
-        At the root, every move is searched; ties go to the smallest card.
+        At the root, every move is searched, or only `cards` if given; ties go
+        to the smallest card.
         """
         left = len(state.hands[0]) + len(state.hands[1])
         if left <= self.exhaustive:
@@ -146,7 +158,7 @@ class Search:
         else:
             depth, saved_width = self.depth, self.width
         try:
-            values = {card: self.value(state.play(card, self.deck), depth - 1) for card in sorted(state.moves())}
+            values = {card: self.value(state.play(card, self.deck), depth - 1) for card in sorted(cards or state.moves())}
         finally:
             self.width = saved_width
         side = state.to_move

@@ -13,7 +13,8 @@ defends), `greedor` (Greedor the Collector itself), and `oracle` (the
 Oracle of Phantom Hands, the stronger example of the course, which thinks
 for 0.75 s on each move: 40 deals take about 10 minutes with 4 jobs).
 `--details` splits the points by size of the deck and by quarter of the
-game, to see where they are won or lost.
+game, to see where they are won or lost. `--set` changes a constant of the
+player for one run, to tune the weights without editing `player.py`.
 
 Run from `project-work`:
 
@@ -21,6 +22,7 @@ Run from `project-work`:
     uv run python submissions/mohammadnemati13/tools/arena.py cautious --deals 500 --jobs 4
     uv run python submissions/mohammadnemati13/tools/arena.py --benchmark --jobs 4
     uv run python submissions/mohammadnemati13/tools/arena.py oracle --deals 40 --jobs 4 --details
+    uv run python submissions/mohammadnemati13/tools/arena.py cautious --jobs 4 --set RISK_WEIGHT=0.7
 """
 
 import argparse
@@ -221,9 +223,22 @@ def play_game(players: list, num_cards: int, hands: tuple, first: int, stats: li
     return scores
 
 
-def play_deals(names: list[str], seed: int, first_deal: int, count: int, no_discards: bool) -> list[Stats]:
+def change_constants(cls: type[sweepstone.Player], changes: list[str]) -> None:
+    """Sets constants of the file of a player: `NAME=VALUE`, with a number."""
+    constants = cls.play.__globals__
+    for change in changes:
+        name, _, value = change.partition("=")
+        if name not in constants:
+            raise SystemExit(f"{cls.NAME} has no constant {name}")
+        constants[name] = float(value) if "." in value else int(value)
+
+
+def play_deals(
+    names: list[str], seed: int, first_deal: int, count: int, no_discards: bool, changes: list[str]
+) -> list[Stats]:
     """Plays deals `first_deal` to `first_deal + count - 1`, both orders each."""
     classes = [load_player(name) for name in names]
+    change_constants(classes[0], changes)
     stats = [Stats(), Stats()]
     for number in range(first_deal, first_deal + count):
         num_cards, hands = random_deal(random.Random(f"{seed}-{number}"), no_discards)
@@ -244,12 +259,13 @@ def play_deals(names: list[str], seed: int, first_deal: int, count: int, no_disc
     return stats
 
 
-def match(names: list[str], deals: int, seed: int, jobs: int, no_discards: bool) -> list[Stats]:
+def match(names: list[str], deals: int, seed: int, jobs: int, no_discards: bool, changes: list[str]) -> list[Stats]:
     """Plays `deals` deals between two players, split among `jobs` processes."""
     chunk = -(-deals // jobs)
     ranges = [(i, min(chunk, deals - i)) for i in range(0, deals, chunk)]
     with ProcessPoolExecutor(jobs) as pool:
-        parts = [f.result() for f in [pool.submit(play_deals, names, seed, i, n, no_discards) for i, n in ranges]]
+        games = [pool.submit(play_deals, names, seed, i, n, no_discards, changes) for i, n in ranges]
+        parts = [game.result() for game in games]
     total = [Stats(), Stats()]
     for part in parts:
         total[0].add(part[0])
@@ -267,15 +283,17 @@ def main() -> None:
     parser.add_argument("--no-discards", action="store_true", help="deal every card: the opponent's hand is known")
     parser.add_argument("--benchmark", action="store_true", help="play against every reference opponent and Greedor")
     parser.add_argument("--details", action="store_true", help="the points by size of the deck and quarter of the game")
+    parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change a constant of the player")
     args = parser.parse_args()
+    change_constants(load_player(args.player), args.set)  # a wrong name stops here
 
     opponents = ["random", "greedy", "cautious", "greedor"] if args.benchmark else [args.opponent]
     name = load_player(args.player).NAME
-    print(f"{name}, {args.deals} deals per opponent, seed {args.seed}")
+    print(f"{name}, {args.deals} deals per opponent, seed {args.seed}" + "".join(f", {change}" for change in args.set))
     print(f"{'opponent':<24}{'points':>10}{'opp. pts':>10}{'ratio':>8}{'wins':>7}{'losses':>8}{'forfeits':>10}{'max move':>11}{'slow':>6}")
     for opponent in opponents:
         start = time.perf_counter()
-        ours, theirs = match([args.player, opponent], args.deals, args.seed, args.jobs, args.no_discards)
+        ours, theirs = match([args.player, opponent], args.deals, args.seed, args.jobs, args.no_discards, args.set)
         ratio = f"{ours.points / theirs.points:.3f}" if theirs.points > 0 else "-"
         print(
             f"{load_player(opponent).NAME:<24}{ours.points:>10}{theirs.points:>10}{ratio:>8}{ours.wins:>7}"
