@@ -6,45 +6,30 @@ course at Politecnico di Torino (2026/27), by Mohammad Nemati (s360056).
 ## Strategy
 
 The ranking counts each player's own points, so the player tries above all
-to score. For every card in its hand it first looks one move ahead and weighs:
+to score.
 
-- the points the card captures now;
-- the points the opponent is expected to capture in reply, computed
-  exactly over all the hands it may hold among the unseen cards;
-- the best capture our remaining cards could make on our next move.
-
-The value of a card is `gain - 0.5 * reply + 0.3 * next`; on a tie, the
-smallest card is better. The opponent's captures and hand size are rebuilt
-from the history of the game.
-
-The 5 best cards are then searched 3 moves deep with max^n, against 10
-sampled hands of the opponent. Where the search stops, each side is credited
-with 0.3 of its best next capture, so that the table left behind counts. The
-player plays the card with the best average, plus half of its value above.
-
-The last 10 cards are searched exhaustively with max^n. When no card was
-discarded, the opponent's hand is known; otherwise, if the unseen cards
-leave it at most 10 possible hands, each one is searched and the card best
-on average is played; if they leave more, a sample of 10 hands is searched.
-One memo serves the whole game, so each move reuses the positions searched
-on the last one.
-
-Each move has 2 s. The search stops 0.8 s after the start of the move and
-falls back on the look-ahead. The garbage collector is turned off: its full
-collections over the cached captures stopped some moves for 0.35 s.
+1. **Look-ahead.** Each card in hand is worth `gain - 0.5 * reply + 0.3 * next`:
+   the points it captures now, the opponent's expected best reply over all
+   the hands it may hold, and our best capture on the next move. On a tie,
+   the smallest card is better.
+2. **Middle of the game.** The 5 best cards are searched 3 moves deep with
+   max^n, against 10 sampled hands of the opponent. Where the search stops,
+   each side is credited with 0.3 of its best next capture. The card with
+   the best average, plus half of its look-ahead value, is played.
+3. **End of the game.** The last 10 cards are searched exhaustively, against
+   every hand the opponent may hold, or a sample of 10 if there are more.
+4. **Safety.** The search stops 0.8 s after the start of the move, out of the
+   2 s allowed, and uses the hands it has finished, or the look-ahead if there
+   is none. If the engine raises an exception, the player plays the best
+   capture, or the smallest card. The garbage collector is off, as it stopped
+   some moves for 0.35 s.
 
 ## Files
 
 - `player.py`: the player.
-- `owl/rules.py`: the rules, reimplemented on frozen sets and cached.
-- `owl/tracker.py`: what the player knows of the hidden cards, and the
-  opponent's expected reply.
-- `owl/search.py`: the state of a game and the max^n search.
-- `tools/arena.py`: plays the player on many random deals against Greedor,
-  the Oracle of Phantom Hands, and reference opponents (random, greedy,
-  cautious); `--details` splits the points by deck size and game quarter,
-  and `--set NAME=VALUE` tries another weight.
-- `tests/test_owl.py`: the tests of the engine and of the player.
+- `owl/`: the rules, the tracking of the hidden cards, and the search.
+- `tools/arena.py`: plays many random deals against other players.
+- `tests/test_owl.py`: the tests.
 
 From `project-work`:
 
@@ -57,11 +42,11 @@ From `project-work`:
 
 | Opponent | Midnight Owl | Opponent |
 | --- | ---: | ---: |
-| Greedor the Collector | 181,102 | 97,924 |
-| Reference Cautious | 149,830 | 101,890 |
+| Greedor the Collector | 182,220 | 95,376 |
+| Reference Cautious | 147,772 | 104,102 |
 
-Each idea was tuned on some deals and checked on others. The change in our
-own points, with one standard error:
+The change in our own points on deals not used for tuning, with one standard
+error (the Oracle of Phantom Hands is the stronger example of the course):
 
 | Change | Greedor | Cautious | Oracle |
 | --- | ---: | ---: | ---: |
@@ -69,9 +54,5 @@ own points, with one standard error:
 | `next` weight 0.3, not 0.2 | +0.2% ± 0.4 | +1.5% ± 0.7 | |
 | Guess of the opponent's hand | -0.1% ± 0.2 | +0.1% ± 0.3 | +0.1% ± 1.9 |
 
-The Oracle of Phantom Hands is the stronger example player of the course. On 80
-deals, the search took our points from 58,710 to 62,556, against its 62,716.
-
-Two ideas gained nothing and are not used: guessing the opponent's hand from
-the captures it passed up (`HAND_EVIDENCE` in `player.py`), and counting our
-next capture by the chance that it survives the opponent's reply.
+The guess of the opponent's hand, from the captures it passed up, gained
+nothing and was removed (its code is in commit `104d52f`).

@@ -20,17 +20,12 @@ them and plays the card that is best on average, and if they allow more, it
 searches a sample of 10 of them. Against the Oracle of Phantom Hands, most
 of the points we lost were lost in the last quarter of the game, with many
 unseen cards: the sample won them back. One search memo is kept for the
-whole game, and the player falls back on the look-ahead if the
-search runs out of time.
+whole game. If the search runs out of time, the player uses the hands it has
+finished, or the look-ahead if there is none.
 
-The opponent's hand can also be guessed from its moves: an unseen card that
-would have captured more than the card the opponent played, on the same
-table, is probably not in its hand. The guess is turned off (`HAND_EVIDENCE`
-is 1): on hundreds of deals it gained nothing measurable. The weights below
-were tuned on some deals and checked on others, against several opponents.
-
-The engine is in `owl/`: the rules, the card tracking, the guess of the
-opponent's hand and the expected reply, and the search.
+The weights below were tuned on some deals and checked on others, against
+several opponents. The engine is in `owl/`: the rules, the card tracking and
+the expected reply, and the search.
 
 Time: the limit is 2 s per move, on a machine that may be slower than ours.
 The search stops at a deadline counted from the start of the move. The
@@ -38,13 +33,20 @@ garbage collector is turned off: now and then it ran a full collection over
 the million cached captures, which stopped a move for up to 0.35 s. The
 player makes almost no reference cycles, so reference counting alone frees
 its memory.
+
+Safety: two forfeits remove a player from the competition, and any exception
+is a forfeit. `play` catches whatever goes wrong in the engine and plays the
+best capture instead, or, if that fails too, the smallest card.
 """
 
 import gc
 import random
 import time
+import traceback
+from collections.abc import Iterable
+from contextlib import suppress
 from itertools import combinations
-from math import comb, prod
+from math import comb
 
 import sweepstone
 
@@ -74,11 +76,6 @@ MIDDLE_SAMPLES = 10
 LOOK_AHEAD_WEIGHT = 0.5
 # The hands sampled when the opponent may hold more than SEARCH_HANDS
 SEARCH_SAMPLES = 10
-# The factor of the chance that the opponent holds an unseen card, for each
-# of its moves that this card would have beaten: 1 makes no guess, and None
-# uses the opponent's own rate of leaving a better capture (tried: no guess,
-# strong or weak, was measurably better than none)
-HAND_EVIDENCE = 1.0
 
 
 class Player(sweepstone.Player):
@@ -101,6 +98,31 @@ class Player(sweepstone.Player):
         self.searcher = self.new_search(status)
 
     def play(self, status: sweepstone.Status) -> int:
+        """Returns the card of the engine; if it fails, still a legal card."""
+        try:
+            card = self.choose(status)
+            if card in status.hand:
+                return card
+        except Exception:  # noqa: BLE001 - any exception would forfeit the game
+            # The memo may be broken, or have filled the memory: drop it
+            self.searcher = None
+            with suppress(Exception):
+                # Shown by the framework with -vv, and by the arena
+                traceback.print_exc()
+        return self.emergency(status)
+
+    def emergency(self, status: sweepstone.Status) -> int:
+        """The best capture now, without the engine; if it fails, the smallest card."""
+
+        def gain(card: int) -> int:
+            return sum(status.deck[c] for c in sweepstone.determine_capture(status.table, card))
+
+        try:
+            return max(status.hand, key=lambda c: (gain(c), -c))
+        except Exception:  # noqa: BLE001
+            return min(status.hand)
+
+    def choose(self, status: sweepstone.Status) -> int:
         """Searches the game to its end if few cards are left, else 3 moves deep."""
         deadline = time.perf_counter() + SEARCH_TIME
         knowledge = tracker.analyze(status)
@@ -122,43 +144,41 @@ class Player(sweepstone.Player):
         """Searches our best cards a few moves deep, on a sample of hands."""
         balance = self.balance(status, knowledge)
         cards = sorted(balance, key=lambda c: (-balance[c], c))[:MIDDLE_CARDS]
-        weights = tracker.hand_weights(knowledge, status.deck, HAND_EVIDENCE)
-        rng = random.Random(str(status.history))
         samples = 1 if knowledge.opponent_hand_known else MIDDLE_SAMPLES
-        total = dict.fromkeys(cards, 0.0)
-        for _ in range(samples):
-            theirs = draw(rng, weights, knowledge.opponent_hand_size)
-            root = search.from_hands(status.table, status.hand, set(theirs))
-            _, values = self.searcher.best_move(root, cards)
-            for card, scores in values.items():
-                total[card] += self.searcher.utility(scores, search.US)
-        return max(cards, key=lambda c: (total[c] / samples + LOOK_AHEAD_WEIGHT * balance[c], -c))
+        values = self.search_hands(status, sample_hands(status, knowledge, samples), cards)
+        return max(cards, key=lambda c: (values[c] + LOOK_AHEAD_WEIGHT * balance[c], -c))
 
     def endgame(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
-        """Searches the end of the game for every hand the opponent may hold.
-
-        Each card gets its average value over the hands: the points we
-        capture to the end minus alpha times the opponent's.
-        """
-        searcher = self.searcher
-        unseen = sorted(knowledge.unseen)
+        """Searches the end of the game for every hand the opponent may hold."""
         size = knowledge.opponent_hand_size
-        weights = tracker.hand_weights(knowledge, status.deck, HAND_EVIDENCE)
-        if comb(len(unseen), size) <= SEARCH_HANDS:
-            # Every hand, with its chance from the weights of its cards
-            hands = [(hand, prod(weights[c] for c in hand)) for hand in combinations(unseen, size)]
+        if comb(len(knowledge.unseen), size) <= SEARCH_HANDS:
+            hands = combinations(sorted(knowledge.unseen), size)
         else:
-            # Too many hands: a sample, drawn by the weights, the same each
-            # time the game is here
-            rng = random.Random(str(status.history))
-            hands = [(draw(rng, weights, size), 1.0) for _ in range(SEARCH_SAMPLES)]
-        total = dict.fromkeys(status.hand, 0.0)
-        for theirs, chance in hands:
+            hands = sample_hands(status, knowledge, SEARCH_SAMPLES)
+        values = self.search_hands(status, hands, sorted(status.hand))
+        return max(values, key=lambda c: (values[c], -c))
+
+    def search_hands(self, status: sweepstone.Status, hands: Iterable, cards: list[int]) -> dict[int, float]:
+        """The average value of each of `cards` over the opponent's `hands`.
+
+        The value is the points we capture minus alpha times the opponent's.
+        When the time is up, the average is over the hands searched so far;
+        if there is none, `Timeout` is raised.
+        """
+        total = dict.fromkeys(cards, 0.0)
+        done = 0
+        for theirs in hands:
             root = search.from_hands(status.table, status.hand, set(theirs))
-            _, values = searcher.best_move(root)
+            try:
+                _, values = self.searcher.best_move(root, cards)
+            except search.Timeout:
+                if not done:
+                    raise
+                break
             for card, scores in values.items():
-                total[card] += chance * searcher.utility(scores, search.US)
-        return max(total, key=lambda c: (total[c], -c))
+                total[card] += self.searcher.utility(scores, search.US)
+            done += 1
+        return {card: total[card] / done for card in cards}
 
     def look_ahead(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
         """Plays the card with the best balance; on a tie, the smallest."""
@@ -170,19 +190,13 @@ class Player(sweepstone.Player):
         deck = status.deck
         table = frozenset(status.table)
         unseen = list(knowledge.unseen)
-        weights = tracker.hand_weights(knowledge, deck, HAND_EVIDENCE)
-        guessed = any(weights[c] < 1.0 for c in unseen)
-        chances = [weights[c] for c in unseen]
 
         def value(card: int) -> float:
             gain = rules.gain(deck, table, card)
             after = rules.table_after(table, card)
             # The opponent's reply: its best card, on average over its hands
             replies = [rules.gain(deck, after, c) for c in unseen]
-            if guessed:
-                risk = tracker.expected_best_weighted(replies, chances, knowledge.opponent_hand_size)
-            else:
-                risk = tracker.expected_best(replies, knowledge.opponent_hand_size)
+            risk = tracker.expected_best(replies, knowledge.opponent_hand_size)
             # Our next move: the best capture of the cards we keep
             future = max((rules.gain(deck, after, c) for c in status.hand if c != card), default=0)
             return gain - RISK_WEIGHT * risk + FUTURE_WEIGHT * max(0, future)
@@ -190,13 +204,8 @@ class Player(sweepstone.Player):
         return {card: value(card) for card in status.hand}
 
 
-def draw(rng: random.Random, weights: dict[int, float], size: int) -> list[int]:
-    """Draws `size` different cards, each by its weight among those left."""
-    cards = sorted(weights)
-    left = [weights[c] for c in cards]
-    hand = []
-    for _ in range(size):
-        i = rng.choices(range(len(cards)), weights=left)[0]
-        hand.append(cards.pop(i))
-        left.pop(i)
-    return hand
+def sample_hands(status: sweepstone.Status, knowledge: tracker.Knowledge, count: int) -> list[list[int]]:
+    """Random hands the opponent may hold, the same each time the game is here."""
+    rng = random.Random(str(status.history))
+    unseen = sorted(knowledge.unseen)
+    return [rng.sample(unseen, knowledge.opponent_hand_size) for _ in range(count)]

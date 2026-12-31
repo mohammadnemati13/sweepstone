@@ -1,4 +1,4 @@
-"""The tests of Midnight Owl: its engine, `owl/`, and its use of time.
+"""The tests of Midnight Owl: its engine, `owl/`, its use of time, and its safety.
 
 Run from `project-work`:
 
@@ -9,7 +9,7 @@ import gc
 import itertools
 import random
 import sys
-from math import prod
+import time
 from pathlib import Path
 
 import pytest
@@ -212,88 +212,6 @@ def test_same_as_best_brute_force() -> None:
         values = [rng.randint(-20, 40) for _ in range(n)]
         assert tracker.expected_best(values, k) == pytest.approx(best_brute_force(values, k))
 
-# --- Guessing the opponent's hand ---------------------------------------------
-
-
-DECK12 = {c: rules.card_value(c) for c in range(1, 13)}
-
-
-def status_after_a_weak_move() -> sweepstone.Status:
-    # The opponent played 3, we played 5, then it played 1 on {3, 5}, where
-    # an 8 would have captured both: so it probably holds no 8
-    return sweepstone.Status({1, 3, 5}, {2, 7, 9}, [3, 5, 1], set(), dict(DECK12), None, None, None)
-
-
-def test_a_card_that_would_have_captured_more_weighs_less() -> None:
-    k = tracker.analyze(status_after_a_weak_move())
-    weights = tracker.hand_weights(k, DECK12, 0.5)
-    assert weights[8] == 0.5
-    assert weights[4] == weights[6] == 1.0
-
-
-def test_no_guess_when_the_hand_is_known() -> None:
-    deck = {c: rules.card_value(c) for c in range(1, 7)}
-    status = sweepstone.Status({1, 3, 5}, {2, 6}, [3, 5, 1], set(), deck, None, None, None)
-    k = tracker.analyze(status)
-    assert k.opponent_hand_known
-    assert set(tracker.hand_weights(k, status.deck, 0.5).values()) == {1.0}
-
-
-def play_against(choose, seed: int) -> sweepstone.Status:
-    """A 30-card game where we play at random and the opponent with `choose`."""
-    rng = random.Random(seed)
-    deck = {c: rules.card_value(c) for c in range(1, 31)}
-    cards = rng.sample(range(1, 31), 24)
-    ours, theirs = set(cards[:12]), set(cards[12:])
-    table: rules.Table = frozenset()
-    history = []
-    for _ in range(10):
-        for hand, pick in ((ours, lambda h: rng.choice(sorted(h))), (theirs, lambda h: choose(deck, table, h))):
-            card = pick(hand)
-            hand.remove(card)
-            history.append(card)
-            table = rules.table_after(table, card)
-    return sweepstone.Status(set(table), ours, history, set(), deck, None, None, None)
-
-
-def test_leave_rate_tells_a_greedy_opponent_from_a_bad_one() -> None:
-    def greedy(deck, table, hand):
-        return max(hand, key=lambda c: (rules.gain(deck, table, c), -c))
-
-    def worst(deck, table, hand):
-        return min(hand, key=lambda c: (rules.gain(deck, table, c), c))
-
-    for seed in range(5):
-        for choose, low in ((greedy, True), (worst, False)):
-            status = play_against(choose, seed)
-            rate = tracker.leave_rate(tracker.analyze(status), status.deck)
-            assert (rate < 0.5) == low
-
-
-def test_weighted_best_with_equal_weights_is_exact() -> None:
-    rng = random.Random(4)
-    for _ in range(200):
-        n = rng.randint(1, 10)
-        k = rng.randint(1, n)
-        values = [rng.randint(-20, 40) for _ in range(n)]
-        expected = tracker.expected_best(values, k)
-        assert tracker.expected_best_weighted(values, [0.3] * n, k) == pytest.approx(expected)
-
-
-def test_weighted_best_is_the_weighted_mean_over_the_hands() -> None:
-    rng = random.Random(5)
-    for _ in range(200):
-        n = rng.randint(1, 7)
-        k = rng.randint(1, n)
-        values = [rng.randint(-20, 40) for _ in range(n)]
-        weights = [rng.choice([1.0, 0.5, 0.25, 0.0]) for _ in range(n)]
-        hands = [(prod(weights[i] for i in h), max(values[i] for i in h)) for h in itertools.combinations(range(n), k)]
-        total = sum(w for w, _ in hands)
-        if total == 0:
-            continue
-        expected = sum(w * v for w, v in hands) / total
-        assert tracker.expected_best_weighted(values, weights, k) == pytest.approx(expected)
-
 
 # --- State and search ----------------------------------------------------------
 
@@ -485,3 +403,99 @@ def test_player_turns_off_the_garbage_collector() -> None:
         assert not gc.isenabled()
     finally:
         gc.enable()
+
+
+def test_player_uses_the_hands_searched_before_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The time is up on the third hand: the values are the average of two
+    owl = player.Player()
+    status = status_without_discards()
+    owl.game_start(status)
+    hands = [[2, 3, 5, 7, 10]] * 3
+    cards = sorted(status.hand)
+    whole = owl.search_hands(status, hands[:2], cards)
+    search_one, calls = owl.searcher.best_move, []
+
+    def best_move(root, cards):
+        calls.append(root)
+        if len(calls) == 3:
+            raise search.Timeout
+        return search_one(root, cards)
+
+    monkeypatch.setattr(owl.searcher, "best_move", best_move)
+    assert owl.search_hands(status, hands, cards) == whole
+    assert len(calls) == 3
+
+
+# --- Safety ------------------------------------------------------------------
+
+
+def play_game(num_cards: int, each: int, seed: int) -> list[float]:
+    """Midnight Owl against a random player; returns the time of each move."""
+    rng = random.Random(seed)
+    deck = {c: rules.card_value(c) for c in range(1, num_cards + 1)}
+    cards = rng.sample(sorted(deck), 2 * each)
+    ours, theirs = set(cards[:each]), set(cards[each:])
+    table: set[int] = set()
+    history: list[int] = []
+    times = []
+    owl = player.Player()
+    owl.game_start(sweepstone.Status(set(), set(ours), [], set(), dict(deck), None, None, None))
+    for turn in range(2 * each):
+        if turn % 2 == 0:
+            status = sweepstone.Status(set(table), set(ours), list(history), set(), dict(deck), None, None, None)
+            start = time.perf_counter()
+            card = owl.play(status)
+            times.append(time.perf_counter() - start)
+            assert type(card) is int and card in ours
+            ours.remove(card)
+        else:
+            card = rng.choice(sorted(theirs))
+            theirs.remove(card)
+        history.append(card)
+        table = set(rules.table_after(frozenset(table), card))
+    assert not ours and not theirs
+    return times
+
+
+@pytest.mark.parametrize("num_cards, each", [(10, 5), (10, 3), (11, 3), (50, 13), (100, 50), (100, 25)])
+def test_every_move_is_legal_and_in_time(num_cards: int, each: int) -> None:
+    # The limit is 2 s, on a machine that may be slower than ours
+    assert max(play_game(num_cards, each, seed=1)) < 1.5
+
+
+@pytest.mark.parametrize("search_time", [-1.0, 0.002])
+def test_every_move_is_legal_when_the_time_runs_out(monkeypatch: pytest.MonkeyPatch, search_time: float) -> None:
+    monkeypatch.setattr(player, "SEARCH_TIME", search_time)
+    for seed in range(5):
+        play_game(60, 20, seed)
+
+
+@pytest.mark.parametrize("error", [ValueError, MemoryError, RecursionError])
+def test_an_error_in_the_engine_plays_the_best_capture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, error: type
+) -> None:
+    def broken(*args):
+        raise error
+
+    monkeypatch.setattr(tracker, "analyze", broken)
+    # On {4, 12}, 16 takes both cards; 1 and 5 take nothing
+    status = sweepstone.Status({4, 12}, {1, 5, 16}, [4, 12], set(), dict(DECK20), None, None, None)
+    assert player.Player().play(status) == 16
+    # The error is not hidden: it is printed
+    assert error.__name__ in capsys.readouterr().err
+    play_game(30, 10, seed=2)
+
+
+def test_an_illegal_card_of_the_engine_is_not_played(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(player.Player, "choose", lambda self, status: 99)
+    play_game(30, 10, seed=3)
+
+
+def test_the_smallest_card_when_everything_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args):
+        raise ValueError
+
+    monkeypatch.setattr(tracker, "analyze", broken)
+    monkeypatch.setattr(sweepstone, "determine_capture", broken)
+    status = sweepstone.Status({4, 12}, {3, 5, 16}, [4, 12], set(), dict(DECK20), None, None, None)
+    assert player.Player().play(status) == 3
