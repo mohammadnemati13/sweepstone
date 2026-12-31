@@ -11,6 +11,15 @@ equally likely to be the opponent's hand. `expected_best` gives the expected
 value of its best card exactly: with the values sorted from the best,
 `v[0] >= v[1] >= ...`, the best card of a hand of `k` among `n` cards is
 `v[i]` with probability `C(n - 1 - i, k - 1) / C(n, k)`.
+
+But the opponent's moves tell more. If it played a card that captured less
+than an unseen card would have captured on the same table, it probably did
+not hold that card then, and so does not hold it now. `hand_weights` gives
+each unseen card a weight, `evidence` raised to the number of such moves:
+1 for a card that no move speaks against, less for the others. The weights
+are relative chances of being in the opponent's hand: the chance of a hand
+is the product of the weights of its cards, and `expected_best_weighted`
+gives the expected best reply with them.
 """
 
 from dataclasses import dataclass
@@ -42,6 +51,8 @@ class Knowledge:
     unseen: frozenset[int]
     # The number of discarded cards among `unseen`
     discarded_count: int
+    # Each move of the opponent: the table it played on, and its card
+    opponent_moves: tuple[tuple[rules.Table, int], ...] = ()
 
     @property
     def opponent_hand_known(self) -> bool:
@@ -62,8 +73,11 @@ def analyze(status: sweepstone.Status) -> Knowledge:
 
     table: rules.Table = frozenset()
     captured: list[set[int]] = [set(), set()]  # [ours, opponent's]
+    opponent_moves = []
     for turn, card in enumerate(history):
         side = 0 if turn % 2 == our_turn else 1
+        if side == 1:
+            opponent_moves.append((table, card))
         taken = rules.capture(table, card)
         if taken:
             captured[side] |= taken
@@ -89,7 +103,52 @@ def analyze(status: sweepstone.Status) -> Knowledge:
         opponent_hand_size=opponent_hand_size,
         unseen=unseen,
         discarded_count=len(unseen) - opponent_hand_size,
+        opponent_moves=tuple(opponent_moves),
     )
+
+
+def leave_rate(knowledge: Knowledge, deck: dict[int, int]) -> float:
+    """How often the opponent leaves a better capture that it could make.
+
+    The cards the opponent played later were in its hand at each of its
+    earlier moves, so its history shows, without any guess, how often it
+    played a card while holding one that would have captured more. A move
+    counts if the cards played later would have captured differently: with
+    `n` such moves and `left` of them leaving a better capture, the rate is
+    `(left + 1) / (n + 2)`, 0.5 with no evidence, near 0 for a greedy
+    player such as Greedor.
+    """
+    moves = knowledge.opponent_moves
+    checked = left = 0
+    for i, (table, card) in enumerate(moves[:-1]):
+        played = rules.gain(deck, table, card)
+        later = [rules.gain(deck, table, c) for _, c in moves[i + 1 :]]
+        # A move tells something only if some card it kept captures more,
+        # or it played a capture better than all of them
+        if any(g != played for g in later):
+            checked += 1
+            left += any(g > played for g in later)
+    return (left + 1) / (checked + 2)
+
+
+def hand_weights(knowledge: Knowledge, deck: dict[int, int], evidence: float | None) -> dict[int, float]:
+    """The relative chance of each unseen card to be in the opponent's hand.
+
+    A card gets a factor `evidence` for each move in which the opponent
+    played a card that captured fewer points than it would have. With
+    `evidence` None, the factor is the opponent's own `leave_rate`.
+    """
+    if evidence is None:
+        evidence = leave_rate(knowledge, deck)
+    weights = dict.fromkeys(knowledge.unseen, 1.0)
+    if evidence == 1.0 or knowledge.opponent_hand_known:
+        return weights
+    for table, card in knowledge.opponent_moves:
+        played = rules.gain(deck, table, card)
+        for other in knowledge.unseen:
+            if rules.gain(deck, table, other) > played:
+                weights[other] *= evidence
+    return weights
 
 
 def expected_best(values: list[float], hand_size: int) -> float:
@@ -111,3 +170,30 @@ def expected_best(values: list[float], hand_size: int) -> float:
     for i in range(n - k + 1):
         expected += ordered[i] * comb(n - 1 - i, k - 1)
     return expected / total
+
+
+def expected_best_weighted(values: list[float], weights: list[float], hand_size: int) -> float:
+    """Returns the expected best of a hand of `hand_size`, with weighted cards.
+
+    The chance of a hand is the product of the weights of its cards. With
+    the values sorted from the best, the best is `v[i]` when card i is in
+    the hand and none of the cards before it: the weight of card i times the
+    sum, over the hands of `hand_size - 1` cards after it, of their weights.
+    These sums are elementary symmetric polynomials of the weights, built
+    from the last card to the first. With equal weights, it is exactly
+    `expected_best`.
+    """
+    n = len(values)
+    k = min(hand_size, n)
+    if k <= 0:
+        return 0.0
+    pairs = sorted(zip(values, weights), reverse=True)
+    # sums[m]: the total weight of the hands of m cards among those after i
+    sums = [1.0] + [0.0] * k
+    expected = 0.0
+    for value, weight in reversed(pairs):
+        expected += value * weight * sums[k - 1]
+        for m in range(k, 0, -1):
+            sums[m] += weight * sums[m - 1]
+    # sums[k] is now the total weight of all the hands
+    return expected / sums[k] if sums[k] > 0 else 0.0

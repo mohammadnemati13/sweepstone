@@ -9,6 +9,7 @@ import gc
 import itertools
 import random
 import sys
+from math import prod
 from pathlib import Path
 
 import pytest
@@ -210,6 +211,89 @@ def test_same_as_best_brute_force() -> None:
         k = rng.randint(1, n)
         values = [rng.randint(-20, 40) for _ in range(n)]
         assert tracker.expected_best(values, k) == pytest.approx(best_brute_force(values, k))
+
+# --- Guessing the opponent's hand ---------------------------------------------
+
+
+DECK12 = {c: rules.card_value(c) for c in range(1, 13)}
+
+
+def status_after_a_weak_move() -> sweepstone.Status:
+    # The opponent played 3, we played 5, then it played 1 on {3, 5}, where
+    # an 8 would have captured both: so it probably holds no 8
+    return sweepstone.Status({1, 3, 5}, {2, 7, 9}, [3, 5, 1], set(), dict(DECK12), None, None, None)
+
+
+def test_a_card_that_would_have_captured_more_weighs_less() -> None:
+    k = tracker.analyze(status_after_a_weak_move())
+    weights = tracker.hand_weights(k, DECK12, 0.5)
+    assert weights[8] == 0.5
+    assert weights[4] == weights[6] == 1.0
+
+
+def test_no_guess_when_the_hand_is_known() -> None:
+    deck = {c: rules.card_value(c) for c in range(1, 7)}
+    status = sweepstone.Status({1, 3, 5}, {2, 6}, [3, 5, 1], set(), deck, None, None, None)
+    k = tracker.analyze(status)
+    assert k.opponent_hand_known
+    assert set(tracker.hand_weights(k, status.deck, 0.5).values()) == {1.0}
+
+
+def play_against(choose, seed: int) -> sweepstone.Status:
+    """A 30-card game where we play at random and the opponent with `choose`."""
+    rng = random.Random(seed)
+    deck = {c: rules.card_value(c) for c in range(1, 31)}
+    cards = rng.sample(range(1, 31), 24)
+    ours, theirs = set(cards[:12]), set(cards[12:])
+    table: rules.Table = frozenset()
+    history = []
+    for _ in range(10):
+        for hand, pick in ((ours, lambda h: rng.choice(sorted(h))), (theirs, lambda h: choose(deck, table, h))):
+            card = pick(hand)
+            hand.remove(card)
+            history.append(card)
+            table = rules.table_after(table, card)
+    return sweepstone.Status(set(table), ours, history, set(), deck, None, None, None)
+
+
+def test_leave_rate_tells_a_greedy_opponent_from_a_bad_one() -> None:
+    def greedy(deck, table, hand):
+        return max(hand, key=lambda c: (rules.gain(deck, table, c), -c))
+
+    def worst(deck, table, hand):
+        return min(hand, key=lambda c: (rules.gain(deck, table, c), c))
+
+    for seed in range(5):
+        for choose, low in ((greedy, True), (worst, False)):
+            status = play_against(choose, seed)
+            rate = tracker.leave_rate(tracker.analyze(status), status.deck)
+            assert (rate < 0.5) == low
+
+
+def test_weighted_best_with_equal_weights_is_exact() -> None:
+    rng = random.Random(4)
+    for _ in range(200):
+        n = rng.randint(1, 10)
+        k = rng.randint(1, n)
+        values = [rng.randint(-20, 40) for _ in range(n)]
+        expected = tracker.expected_best(values, k)
+        assert tracker.expected_best_weighted(values, [0.3] * n, k) == pytest.approx(expected)
+
+
+def test_weighted_best_is_the_weighted_mean_over_the_hands() -> None:
+    rng = random.Random(5)
+    for _ in range(200):
+        n = rng.randint(1, 7)
+        k = rng.randint(1, n)
+        values = [rng.randint(-20, 40) for _ in range(n)]
+        weights = [rng.choice([1.0, 0.5, 0.25, 0.0]) for _ in range(n)]
+        hands = [(prod(weights[i] for i in h), max(values[i] for i in h)) for h in itertools.combinations(range(n), k)]
+        total = sum(w for w, _ in hands)
+        if total == 0:
+            continue
+        expected = sum(w * v for w, v in hands) / total
+        assert tracker.expected_best_weighted(values, weights, k) == pytest.approx(expected)
+
 
 # --- State and search ----------------------------------------------------------
 
