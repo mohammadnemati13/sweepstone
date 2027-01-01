@@ -12,6 +12,22 @@ side is credited with a share of its best next capture: without the credit
 for our own, most of the gain of the search was lost. The card with the best
 average, plus half of its look-ahead value, is played.
 
+Two signs add to this. A card that the opponent left on the table, capturing
+nothing, is often a trap: it may hold another card that takes it back later.
+On {12}, after it plays 8, a 20 is more likely in its hand than the other
+unseen cards, and weighs more in the expected reply and in the hands
+sampled. And a prime counts against whoever captures with it, so it is
+better played early, when it captures nothing, than held until the end of
+the game, where it may be forced to capture.
+
+Some opponents, such as Greedor the Collector, always play the best capture
+of the moment. A card the opponent plays now was in its hand before: if it
+would have been the better move then, the opponent is not greedy. After 4
+moves with no such sign, the player takes it as greedy. It then knows that
+the opponent does not hold the cards it would have played already, and knows
+its reply to each move, so that it can search 5 moves deep instead of 3. The
+two signs above are not used then: a greedy opponent sets no traps.
+
 Near the end, once at most 10 cards are left in the two hands, the player
 searches the rest of the game exhaustively. When no card was discarded, the
 opponent's hand is known, and there is one search; otherwise, if the unseen
@@ -46,7 +62,7 @@ import traceback
 from collections.abc import Iterable
 from contextlib import suppress
 from itertools import combinations
-from math import comb
+from math import comb, prod
 
 import sweepstone
 
@@ -72,6 +88,16 @@ SEARCH_HANDS = 10
 MIDDLE_DEPTH = 3
 MIDDLE_CARDS = 5
 MIDDLE_SAMPLES = 10
+# How much more likely the opponent is to hold a card that captures one it
+# left on the table: 1 is as likely as any other unseen card
+TRAP_WEIGHT = 3.0
+# The bonus for playing a prime that captures nothing, per point of the prime.
+# Not used at the end of the game, which is searched in full
+PRIME_WEIGHT = 0.2
+# The opponent's moves after which it is taken as greedy, if none of them
+# speaks against it, and the moves searched then in the middle of the game
+GREEDY_MOVES = 4
+GREEDY_DEPTH = 5
 # How much the look-ahead value of a card adds to its search value
 LOOK_AHEAD_WEIGHT = 0.5
 # The hands sampled when the opponent may hold more than SEARCH_HANDS
@@ -123,15 +149,17 @@ class Player(sweepstone.Player):
             return min(status.hand)
 
     def choose(self, status: sweepstone.Status) -> int:
-        """Searches the game to its end if few cards are left, else 3 moves deep."""
+        """Searches the game to its end if few cards are left, else a few moves deep."""
         deadline = time.perf_counter() + SEARCH_TIME
-        knowledge = tracker.analyze(status)
+        knowledge = tracker.analyze(status, TRAP_WEIGHT, GREEDY_MOVES)
         if knowledge.opponent_hand_size and len(status.hand) > 1:
             if self.searcher is None:
                 self.searcher = self.new_search(status)
             # The same search for the whole game: its memo already holds the
             # positions searched on our last moves
             self.searcher.deadline = deadline
+            self.searcher.greedy = knowledge.opponent_greedy
+            self.searcher.depth = GREEDY_DEPTH if knowledge.opponent_greedy else MIDDLE_DEPTH
             try:
                 if len(status.hand) + knowledge.opponent_hand_size <= SEARCH_EXHAUSTIVE:
                     return self.endgame(status, knowledge)
@@ -143,31 +171,39 @@ class Player(sweepstone.Player):
     def middle(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
         """Searches our best cards a few moves deep, on a sample of hands."""
         balance = self.balance(status, knowledge)
-        cards = sorted(balance, key=lambda c: (-balance[c], c))[:MIDDLE_CARDS]
+        bonus = {card: self.prime_bonus(status, knowledge, card) for card in status.hand}
+        cards = sorted(balance, key=lambda c: (-balance[c] - bonus[c], c))[:MIDDLE_CARDS]
         samples = 1 if knowledge.opponent_hand_known else MIDDLE_SAMPLES
         values = self.search_hands(status, sample_hands(status, knowledge, samples), cards)
-        return max(cards, key=lambda c: (values[c] + LOOK_AHEAD_WEIGHT * balance[c], -c))
+        return max(cards, key=lambda c: (values[c] + LOOK_AHEAD_WEIGHT * balance[c] + bonus[c], -c))
 
     def endgame(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
         """Searches the end of the game for every hand the opponent may hold."""
         size = knowledge.opponent_hand_size
         if comb(len(knowledge.unseen), size) <= SEARCH_HANDS:
-            hands = combinations(sorted(knowledge.unseen), size)
+            hands = list(combinations(sorted(knowledge.unseen), size))
+            chances = [prod(knowledge.weights[c] for c in hand) for hand in hands]
         else:
+            # The likely hands are drawn more often: they all count the same
             hands = sample_hands(status, knowledge, SEARCH_SAMPLES)
-        values = self.search_hands(status, hands, sorted(status.hand))
+            chances = None
+        values = self.search_hands(status, hands, sorted(status.hand), chances)
         return max(values, key=lambda c: (values[c], -c))
 
-    def search_hands(self, status: sweepstone.Status, hands: Iterable, cards: list[int]) -> dict[int, float]:
+    def search_hands(
+        self, status: sweepstone.Status, hands: Iterable, cards: list[int], chances: list[float] | None = None
+    ) -> dict[int, float]:
         """The average value of each of `cards` over the opponent's `hands`.
 
         The value is the points we capture minus alpha times the opponent's.
+        `chances` are the relative chances of the hands, equal if not given.
         When the time is up, the average is over the hands searched so far;
         if there is none, `Timeout` is raised.
         """
         total = dict.fromkeys(cards, 0.0)
-        done = 0
-        for theirs in hands:
+        done = 0.0
+        for i, theirs in enumerate(hands):
+            chance = chances[i] if chances else 1.0
             root = search.from_hands(status.table, status.hand, set(theirs))
             try:
                 _, values = self.searcher.best_move(root, cards)
@@ -176,27 +212,36 @@ class Player(sweepstone.Player):
                     raise
                 break
             for card, scores in values.items():
-                total[card] += self.searcher.utility(scores, search.US)
-            done += 1
+                total[card] += chance * self.searcher.utility(scores, search.US)
+            done += chance
         return {card: total[card] / done for card in cards}
 
     def look_ahead(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> int:
-        """Plays the card with the best balance; on a tie, the smallest."""
+        """Plays the card with the best balance and bonus; on a tie, the smallest."""
         balance = self.balance(status, knowledge)
-        return max(balance, key=lambda c: (balance[c], -c))
+        return max(balance, key=lambda c: (balance[c] + self.prime_bonus(status, knowledge, c), -c))
+
+    def prime_bonus(self, status: sweepstone.Status, knowledge: tracker.Knowledge, card: int) -> float:
+        """The bonus of a prime that captures nothing now: we get rid of it for free."""
+        if knowledge.opponent_greedy:
+            return 0.0
+        if status.deck[card] < 0 and not rules.capture(frozenset(status.table), card):
+            return PRIME_WEIGHT * -status.deck[card]
+        return 0.0
 
     def balance(self, status: sweepstone.Status, knowledge: tracker.Knowledge) -> dict[int, float]:
         """The balance of gain, risk and future of each card in our hand."""
         deck = status.deck
         table = frozenset(status.table)
         unseen = list(knowledge.unseen)
+        weights = [knowledge.weights[c] for c in unseen]
 
         def value(card: int) -> float:
             gain = rules.gain(deck, table, card)
             after = rules.table_after(table, card)
             # The opponent's reply: its best card, on average over its hands
             replies = [rules.gain(deck, after, c) for c in unseen]
-            risk = tracker.expected_best(replies, knowledge.opponent_hand_size)
+            risk = tracker.expected_best(replies, weights, knowledge.opponent_hand_size)
             # Our next move: the best capture of the cards we keep
             future = max((rules.gain(deck, after, c) for c in status.hand if c != card), default=0)
             return gain - RISK_WEIGHT * risk + FUTURE_WEIGHT * max(0, future)
@@ -205,7 +250,16 @@ class Player(sweepstone.Player):
 
 
 def sample_hands(status: sweepstone.Status, knowledge: tracker.Knowledge, count: int) -> list[list[int]]:
-    """Random hands the opponent may hold, the same each time the game is here."""
+    """Random hands the opponent may hold, the same each time the game is here.
+
+    Each card waits a random time, shorter on average if its weight is higher,
+    and the first ones are the hand. With equal weights, every hand is equally
+    likely.
+    """
     rng = random.Random(str(status.history))
     unseen = sorted(knowledge.unseen)
-    return [rng.sample(unseen, knowledge.opponent_hand_size) for _ in range(count)]
+    hands = []
+    for _ in range(count):
+        wait = {c: rng.expovariate(1.0) / knowledge.weights[c] for c in unseen}
+        hands.append(sorted(unseen, key=wait.get)[: knowledge.opponent_hand_size])
+    return hands

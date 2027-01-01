@@ -77,3 +77,8 @@ def table_after(table: Table, card: int) -> Table:
 def gain(deck: dict[int, int], table: Table, card: int) -> int:
     """Returns the points that playing `card` on `table` captures."""
     return sum(deck[c] for c in capture(table, card))
+
+
+def greedy_key(deck: dict[int, int], table: Table, card: int) -> tuple[int, int]:
+    """What a greedy player maximizes: the points now; on a tie, the smallest card."""
+    return (gain(deck, table, card), -card)

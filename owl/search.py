@@ -15,7 +15,7 @@ the move that maximizes its own points minus `alpha` times the other side's
 inner nodes. The points alone would say nothing of the table left there, so
 each side also gets a share `leaf` of the best capture it could make on it.
 Near the end, when few cards are left, the search goes to the end of the
-game.
+game. Against a `greedy` opponent, its only move searched is its best capture.
 """
 
 import time
@@ -93,7 +93,9 @@ class Search:
         # The share of the best next capture of each side, where the search stops
         self.leaf = leaf
         self.deadline = deadline
-        # (table, hands, side to move, depth, width) -> points still to come
+        # Whether the opponent always plays its best capture of the moment
+        self.greedy = False
+        # (table, hands, side to move, depth, width, greedy) -> points still to come
         self.memo: dict[tuple, tuple[float, float]] = {}
 
     def utility(self, scores: tuple[float, float], side: int) -> float:
@@ -120,7 +122,7 @@ class Search:
         """The points of both sides from `state` on, with best play."""
         if state.is_over():
             return state.scores
-        key = (state.table, state.hands, state.to_move, depth, self.width)
+        key = (state.table, state.hands, state.to_move, depth, self.width, self.greedy)
         if (cached := self.memo.get(key)) is not None:
             return (state.scores[0] + cached[0], state.scores[1] + cached[1])
         if depth == 0:
@@ -133,9 +135,10 @@ class Search:
         # clock costs almost nothing
         if self.deadline is not None and time.perf_counter() > self.deadline:
             raise Timeout
-        moves = self.ordered(state)
-        if len(moves) > self.width:
-            moves = moves[: self.width]
+        if self.greedy and state.to_move == THEM:
+            moves = [max(state.moves(), key=lambda c: rules.greedy_key(self.deck, state.table, c))]
+        else:
+            moves = self.ordered(state)[: self.width]
         side = state.to_move
         best: tuple[float, float] | None = None
         for card in moves:

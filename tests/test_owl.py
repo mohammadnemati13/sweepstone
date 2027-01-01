@@ -7,6 +7,7 @@ Run from `project-work`:
 
 import gc
 import itertools
+import math
 import random
 import sys
 import time
@@ -92,14 +93,37 @@ def test_opponent_hand_size_and_unseen_cards() -> None:
     assert k.opponent_hand_known
 
 
+def test_a_card_left_by_the_opponent_makes_its_trap_likely() -> None:
+    # On {12} the opponent left 8: only 20 captures both. We left the 12, so
+    # a card that takes it alone would be no sign
+    k = tracker.analyze(make_status(24, {1, 2, 3}, [12, 8], {12, 8}), trap_weight=3.0)
+    assert {c for c, weight in k.weights.items() if weight == 3.0} == {20}
+    # We left both cards, as the opponent played 24 on another table
+    k = tracker.analyze(make_status(24, {1, 2, 3}, [12, 24, 8, 23], {12, 8}), trap_weight=3.0)
+    assert set(k.weights.values()) == {1.0}
+
+
+def test_likely_cards_are_sampled_more_often() -> None:
+    status = make_status(40, set(range(1, 7)), [12, 8], {12, 8})
+    counts = [
+        sum(20 in hand for hand in player.sample_hands(status, tracker.analyze(status, weight), 2_000)) for weight in (1.0, 3.0)
+    ]
+    # 6 of the 32 unseen cards are in its hand
+    assert counts[0] == pytest.approx(2_000 * 6 / 32, rel=0.15)
+    assert counts[1] > 2 * counts[0]
+
+
 def test_expected_best_is_the_mean_over_all_hands() -> None:
-    assert tracker.expected_best([], 3) == tracker.expected_best([1, 2], 0) == 0
+    assert tracker.expected_best([], [], 3) == tracker.expected_best([1, 2], [1, 1], 0) == 0
     rng = random.Random(9)
     for _ in range(300):
         values = [rng.randint(-20, 40) for _ in range(rng.randint(1, 8))]
+        weights = [rng.choice([1.0, 3.0]) for _ in values]
         size = rng.randint(1, len(values))
-        bests = [max(hand) for hand in itertools.combinations(values, size)]
-        assert tracker.expected_best(values, size) == pytest.approx(sum(bests) / len(bests))
+        hands = list(itertools.combinations(range(len(values)), size))
+        chances = [math.prod(weights[i] for i in hand) for hand in hands]
+        mean = sum(c * max(values[i] for i in hand) for c, hand in zip(chances, hands)) / sum(chances)
+        assert tracker.expected_best(values, weights, size) == pytest.approx(mean)
 
 
 # --- Search ------------------------------------------------------------------
@@ -163,6 +187,59 @@ def test_endgame_averages_over_the_hidden_hands() -> None:
     owl = player.Player()
     owl.game_start(status)
     assert owl.play(status) == max(total, key=lambda c: (total[c], -c))
+
+
+def test_a_prime_that_captures_nothing_is_worth_a_bonus() -> None:
+    owl = player.Player()
+    status = make_status(20, {9, 13, 17}, [5, 8], {5, 8})
+    knowledge = tracker.analyze(status)
+    # 13 captures 5 + 8, 17 captures nothing, and 9 is not a prime
+    assert [owl.prime_bonus(status, knowledge, c) for c in (9, 13, 17)] == [0, 0, player.PRIME_WEIGHT * 17]
+
+
+def greedy_game(rng: random.Random, greedy: bool) -> tuple[set[int], set[int], list[int], set[int]]:
+    """8 moves each of a 40-card game against a greedy or a random opponent."""
+    deck = make_deck(40)
+    cards = rng.sample(range(1, 41), 30)
+    ours, theirs = set(cards[:15]), set(cards[15:])
+    table: frozenset[int] = frozenset()
+    history = []
+    for turn in range(16):
+        if turn % 2 == 0:
+            card = rng.choice(sorted(ours))
+        elif greedy:
+            card = max(theirs, key=lambda c: (rules.gain(deck, table, c), -c))
+        else:
+            card = rng.choice(sorted(theirs))
+        (theirs if turn % 2 else ours).remove(card)
+        history.append(card)
+        table = rules.table_after(table, card)
+    return ours, theirs, history, set(table)
+
+
+def test_a_greedy_opponent_is_recognized() -> None:
+    rng = random.Random(5)
+    for _ in range(50):
+        ours, theirs, history, table = greedy_game(rng, greedy=True)
+        k = tracker.analyze(make_status(40, ours, history, table), 3.0, 4)
+        assert k.opponent_greedy
+        # No card of its hand is ruled out
+        assert theirs <= k.unseen
+        assert not tracker.analyze(make_status(40, ours, history, table), 3.0, 9).opponent_greedy
+    wrong = 0
+    for _ in range(50):
+        ours, _, history, table = greedy_game(rng, greedy=False)
+        wrong += tracker.analyze(make_status(40, ours, history, table), 3.0, 4).opponent_greedy
+    assert wrong == 0
+
+
+def test_the_search_expects_the_reply_of_a_greedy_opponent() -> None:
+    # Our 1 captures nothing on {4, 6}. The 10 of the opponent then captures
+    # 4 + 6, for 24 points, and its 15 captures nothing
+    searcher = search.Search(make_deck(20), alpha=0.5, depth=2, exhaustive=0)
+    searcher.greedy = True
+    _, values = searcher.best_move(search.from_hands({4, 6}, {1, 2}, {10, 15}), [1])
+    assert values == {1: (0, 8 + 6 + 10)}
 
 
 # --- Time --------------------------------------------------------------------

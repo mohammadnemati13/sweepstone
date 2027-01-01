@@ -18,7 +18,15 @@ to score.
    the best average, plus half of its look-ahead value, is played.
 3. **End of the game.** The last 10 cards are searched exhaustively, against
    every hand the opponent may hold, or a sample of 10 if there are more.
-4. **Safety.** The search stops 0.8 s after the start of the move, out of the
+4. **Traps and primes.** A card the opponent left on the table, capturing
+   nothing, is often a trap: the unseen cards that capture it now count as 3
+   times more likely in its hand. A prime that captures nothing gets a bonus
+   of 0.2 of its value, so that it is played before it is forced to capture.
+5. **Greedy opponents.** If none of the opponent's first 4 moves, or later
+   ones, left a better capture that it could make, it is taken as greedy. Its
+   replies are then known, and the search goes 5 moves deep. Point 4 is not
+   used.
+6. **Safety.** The search stops 0.8 s after the start of the move, out of the
    2 s allowed, and uses the hands it has finished, or the look-ahead if there
    is none. If the engine raises an exception, the player plays the best
    capture, or the smallest card. The garbage collector is off, as it stopped
@@ -42,8 +50,8 @@ From `project-work`:
 
 | Opponent | Midnight Owl | Opponent |
 | --- | ---: | ---: |
-| Greedor the Collector | 182,220 | 95,376 |
-| Reference Cautious | 147,772 | 104,102 |
+| Greedor the Collector | 196,916 | 64,248 |
+| Reference Cautious | 158,230 | 95,820 |
 
 The change in our own points on deals not used for tuning, with one standard
 error (the Oracle of Phantom Hands is the stronger example of the course):
@@ -52,6 +60,9 @@ error (the Oracle of Phantom Hands is the stronger example of the course):
 | --- | ---: | ---: | ---: |
 | Search 3 moves deep | +1.4% ± 1.1 | +7.1% ± 1.5 | +6.6% ± 2.3 |
 | `next` weight 0.3, not 0.2 | +0.2% ± 0.4 | +1.5% ± 0.7 | |
+| Traps of the opponent | -0.5% ± 0.5 | +2.4% ± 0.7 | +0.5% ± 1.5 |
+| Primes played early | -1.0% ± 0.8 | +5.1% ± 1.4 | +6.4% ± 2.2 |
+| Greedy opponents recognized | +6.1% ± 0.9 | -0.1% ± 0.7 | +1.5% ± 1.2 |
 | Guess of the opponent's hand | -0.1% ± 0.2 | +0.1% ± 0.3 | +0.1% ± 1.9 |
 
 The guess of the opponent's hand, from the captures it passed up, gained
