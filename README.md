@@ -3,6 +3,21 @@
 A player for *Sweepstone*, the project work of the Computational Intelligence
 course at Politecnico di Torino (2026/27), by Mohammad Nemati (s360056).
 
+## The game
+
+Sweepstone is a card game for two. The deck has one card for each number from
+1 to C, and C goes from 10 to 100 in the competition. Both players get the
+same number of cards, and the rest are put aside unseen. The table starts
+empty, and the players take turns playing one card face up. If some cards on
+the table add up exactly to the card played, the player captures them along
+with it; if several sets do, the one with the fewest cards is taken. Otherwise
+the card stays on the table. With 3, 5 and 9 on the table, playing 8 captures
+the 3 and the 5.
+
+Captured cards score their face value at the end, except that powers of two
+count double and primes count as negative: 8 is worth 16, 7 is worth -7, and
+2, which is both, is worth -4. Cards left on the table score for nobody.
+
 ## Strategy
 
 The ranking counts each player's own points, so the player tries above all
